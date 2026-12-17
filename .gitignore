@@ -9,3 +9,5 @@ galaxy_pch.h
 installed_by_galaxy.json
 installed_by_galaxy.json.tmp
 .galaxy_python_installed
+.galaxy_files
+.galaxy_files.tmp

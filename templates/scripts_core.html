@@ -16,9 +16,14 @@
         });
         socket.on('server_closing',function(d) {
             var b=document.createElement('div');
+            b.id='galaxy-closing-notice';
             b.textContent=(d&&d.message)||'編譯器已自動關閉。';
             b.style.cssText='position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:99999;background:#b91c1c;color:#fff;padding:10px 16px;border-radius:8px;font:14px sans-serif;box-shadow:0 4px 12px rgba(0,0,0,.4);max-width:90vw;text-align:center';
             document.body.appendChild(b);
+        });
+        socket.on('connect',function() {
+            var b=document.getElementById('galaxy-closing-notice');
+            if(b) b.remove();
         });
     }
 

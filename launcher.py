@@ -231,9 +231,16 @@ VERSION_URL=f'https://raw.githubusercontent.com/{REPO}/{BRANCH}/VERSION'
 VERSION_API_URL=f'https://api.github.com/repos/{REPO}/contents/VERSION?ref={BRANCH}'
 ZIP_URL=f'https://github.com/{REPO}/archive/refs/heads/{BRANCH}.zip'
 VERSION_FILE=os.path.join(PROJECT,'VERSION')
+# List of the program files the last update (or first download) put here. The next
+# update deletes the ones the new version no longer has; files never on the list
+# (the user's own) are never deleted.
+MANIFEST_FILE=os.path.join(PROJECT,'.galaxy_files')
+MAIN_BAT='檢查更新並啟動.bat'
+# Removed in earlier versions; used when there is no list yet (folders from before 1.0.6).
+OBSOLETE_FILES={'stop_compiler.bat'}
 # Top-level names an update must never touch (user data, local-only files).
 UPDATE_SKIP={'compilor_data.json','.git','.stop_request','Galaxy Compiler.lnk',
-             'installed_by_galaxy.json','.galaxy_python_installed'}
+             'installed_by_galaxy.json','.galaxy_python_installed','.galaxy_files','.galaxy_files.tmp'}
 
 
 def fetch(url,timeout,accept=None):
@@ -257,27 +264,142 @@ def parse_version(text):
     return tuple(int(x) for x in re.findall(r'\d+',text)) or (0,)
 
 
-def apply_zip(data):
+def protected(rel):
+    """rel uses '/'. True for user data and local-only files an update must not touch."""
+    first=rel.split('/',1)[0]
+    return first in UPDATE_SKIP or first.startswith('_backup_pc')
+
+
+def inside_project(path):
+    root=os.path.normcase(os.path.realpath(PROJECT))
+    full=os.path.normcase(os.path.realpath(path))
+    return full.startswith(root+os.sep)
+
+
+def read_manifest():
+    try:
+        with open(MANIFEST_FILE,encoding='utf-8-sig') as f:
+            return {l.strip().replace('\\','/') for l in f if l.strip()}
+    except OSError:
+        return None
+
+
+def write_manifest(files):
+    tmp=MANIFEST_FILE+'.tmp'
+    with open(tmp,'w',encoding='utf-8',newline='\n') as f:
+        f.write('\n'.join(sorted(files))+'\n')
+    os.replace(tmp,MANIFEST_FILE)
+
+
+def running_bat():
+    """Full path of the launcher bat that started us, if it sits in this folder.
+
+    The user may have renamed it. New bats pass GALAXY_BAT; older ones don't, so
+    fall back to the command line of the cmd.exe that runs us."""
+    candidates=[os.environ.get('GALAXY_BAT') or '']
+    try:
+        procs=list_processes()
+        pid=os.getpid()
+        for _ in range(6):
+            p=procs.get(pid)
+            if not p:
+                break
+            if (p.get('Name') or '').lower()=='cmd.exe':
+                line=p.get('CommandLine') or ''
+                # Double-clicking runs: cmd.exe /c ""C:\path\name.bat" "
+                candidates+=[(a or b).strip('"') for a,b in re.findall(r'"([^"]+?\.bat)"|(\S+?\.bat)\b',line,re.I)]
+            pid=p.get('ParentProcessId')
+    except Exception:
+        pass
+    for c in candidates:
+        if not c:
+            continue
+        full=os.path.abspath(os.path.join(PROJECT,c))
+        if os.path.normcase(os.path.dirname(full))==os.path.normcase(PROJECT) and os.path.isfile(full):
+            return full
+    return None
+
+
+def same_file(a,b):
+    try:
+        if os.path.getsize(a)!=os.path.getsize(b):
+            return False
+        with open(a,'rb') as fa,open(b,'rb') as fb:
+            return fa.read()==fb.read()
+    except OSError:
+        return False
+
+
+def apply_zip(data,launch_bat=None):
     """Extract the GitHub zip into a temp folder first, then copy over the project,
-    so a broken download can never leave the folder half-updated."""
+    so a broken download can never leave the folder half-updated. Then delete the
+    program files the new version no longer has. Returns (updated, removed).
+
+    The launcher bat may be overwritten while it is running: that is safe because
+    its launch line ends with '& exit /b', so cmd never reads the file again."""
     with zipfile.ZipFile(io.BytesIO(data)) as z, tempfile.TemporaryDirectory() as tmp:
         names=[n for n in z.namelist() if n.split('/',1)[0]]
         top=names[0].split('/',1)[0]
         z.extractall(tmp)
         src=os.path.join(tmp,top)
-        count=0
+        new_files=set()
         for folder,dirs,files in os.walk(src):
             rel_dir=os.path.relpath(folder,src)
             for f in files:
-                rel=os.path.normpath(os.path.join(rel_dir,f))
-                first=rel.split(os.sep)[0]
-                if first in UPDATE_SKIP or first.startswith('_backup_pc'):
+                rel=os.path.normpath(os.path.join(rel_dir,f)).replace(os.sep,'/')
+                if not protected(rel):
+                    new_files.add(rel)
+
+        # A renamed launcher bat gets the new content under its own name, and no
+        # second copy under the original name is added next to it.
+        alias=None
+        if launch_bat and MAIN_BAT in new_files and os.path.basename(launch_bat)!=MAIN_BAT:
+            try:
+                with open(launch_bat,encoding='utf-8',errors='replace') as f:
+                    if 'launcher.py' in f.read():
+                        alias=launch_bat
+            except OSError:
+                pass
+
+        updated=0
+        # VERSION goes last: if a copy fails half way, the old number stays and the
+        # next start tries the whole update again.
+        for rel in sorted(new_files,key=lambda r:(r=='VERSION',r)):
+            source=os.path.join(src,rel)
+            targets=[os.path.join(PROJECT,rel)]
+            if alias and rel==MAIN_BAT:
+                targets=[alias]+([targets[0]] if os.path.exists(targets[0]) else [])
+            for dest in targets:
+                if same_file(source,dest):
                     continue
-                dest=os.path.join(PROJECT,rel)
                 os.makedirs(os.path.dirname(dest),exist_ok=True)
-                shutil.copy2(os.path.join(folder,f),dest)
-                count+=1
-        return count
+                shutil.copy2(source,dest)
+                updated+=1
+
+    old_files=read_manifest()
+    if old_files is None:
+        old_files=set(OBSOLETE_FILES)
+    keep={f.lower() for f in new_files}
+    removed=0
+    for rel in sorted(old_files):
+        if rel.lower() in keep or protected(rel):
+            continue
+        path=os.path.join(PROJECT,rel)
+        if not os.path.isfile(path) or not inside_project(path):
+            continue
+        if alias and os.path.normcase(path)==os.path.normcase(alias):
+            continue
+        try:
+            os.remove(path)
+            removed+=1
+        except OSError:
+            continue
+        folder=os.path.dirname(path)
+        while inside_project(folder) and not os.listdir(folder):
+            os.rmdir(folder)
+            folder=os.path.dirname(folder)
+    write_manifest(new_files)
+    return updated,removed
 
 
 def check_update():
@@ -299,12 +421,40 @@ def check_update():
         return False
     say(f'發現新版本 {remote} (目前 {local}),下載更新中...')
     try:
-        n=apply_zip(fetch(ZIP_URL,120))
+        updated,removed=apply_zip(fetch(ZIP_URL,120),running_bat())
     except Exception as e:
         say(f'更新失敗,繼續使用目前的版本 ({e})')
         return False
-    say(f'已更新到版本 {remote} (更新了 {n} 個檔案)')
+    say(f'已更新到版本 {remote} (更新了 {updated} 個檔案'+(f',刪除了 {removed} 個舊版檔案' if removed else '')+')')
     return True
+
+
+def tidy_legacy():
+    """Folders updated by a launcher older than 1.0.6 have no file list yet: that old
+    launcher never deleted files and, when the bat was renamed, added a second
+    檢查更新並啟動.bat next to it. Clean that up once the new launcher runs."""
+    if os.path.isdir(os.path.join(PROJECT,'.git')) or read_manifest() is not None:
+        return
+    for name in OBSOLETE_FILES:
+        try:
+            os.remove(os.path.join(PROJECT,name))
+            say(f'已刪除舊版檔案 {name}')
+        except OSError:
+            pass
+    main=os.path.join(PROJECT,MAIN_BAT)
+    bat=running_bat()
+    if not bat or not os.path.isfile(main) or os.path.normcase(bat)==os.path.normcase(main):
+        return
+    try:
+        with open(bat,encoding='utf-8',errors='replace') as f:
+            ours='launcher.py' in f.read()
+        if ours:
+            # Safe while that bat runs: its launch line ends with '& exit /b'.
+            shutil.copy2(main,bat)
+            os.remove(main)
+            say(f'已把新版啟動檔內容更新到你改過名的 {os.path.basename(bat)}')
+    except OSError:
+        pass
 
 
 def start():
@@ -313,6 +463,7 @@ def start():
     if '--updated' not in sys.argv and check_update():
         # Run the freshly downloaded launcher so new requirements get checked too.
         return subprocess.run([sys.executable,os.path.join(PROJECT,'launcher.py'),'start','--updated']).returncode==0
+    tidy_legacy()
     refresh_path()
     if not ensure_requirements():
         return False

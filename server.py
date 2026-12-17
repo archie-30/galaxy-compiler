@@ -472,14 +472,18 @@ def forget_session(sid):
 connected_sids=set()
 connected_lock=threading.Lock()
 idle_timer=None
-# Auto-shutdown (set GALAXY_KEEP_RUNNING=1 to turn both rules off):
+# Auto-shutdown, on Windows only by default: on a tablet, Android drops the page's
+# connection whenever the browser goes to the background, which would look like
+# "all tabs closed". GALAXY_KEEP_RUNNING=1 turns it off on Windows too;
+# GALAXY_KEEP_RUNNING=0 turns it on elsewhere.
 # - IDLE_GRACE: seconds after the last browser tab closes. The grace period also lets a
 #   page refresh (disconnect, then reconnect) keep the server alive.
 # - IDLE_LIMIT: seconds with no user activity (typing, clicking, running, saving),
 #   even with tabs still open. The page reports activity through 'user_activity'.
+#   A program that is still running counts as activity.
 IDLE_GRACE=float(os.environ.get('GALAXY_IDLE_GRACE','300'))
 IDLE_LIMIT=float(os.environ.get('GALAXY_IDLE_LIMIT','1800'))
-KEEP_RUNNING=os.environ.get('GALAXY_KEEP_RUNNING')=='1'
+KEEP_RUNNING=os.environ.get('GALAXY_KEEP_RUNNING','0' if IS_WINDOWS else '1')=='1'
 last_activity=time.time()
 
 def touch_activity():
@@ -494,6 +498,11 @@ def note_http_activity():
 def watch_idle():
     while True:
         time.sleep(min(15,max(1,IDLE_LIMIT/4)))
+        with runs_lock:
+            busy=bool(runs)
+        if busy:
+            touch_activity()
+            continue
         if time.time()-last_activity<IDLE_LIMIT:
             continue
         minutes=round(IDLE_LIMIT/60)

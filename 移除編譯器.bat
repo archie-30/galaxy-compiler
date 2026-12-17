@@ -14,7 +14,7 @@ if not defined PYEXE (
     exit /b 1
 )
 del "%TEMP%\galaxy_uninstall_followup.cmd" 2>nul
-"%PYEXE%" uninstall.py
+"%PYEXE%" uninstall.py "%~f0"
 if exist "%TEMP%\galaxy_uninstall_followup.cmd" call "%TEMP%\galaxy_uninstall_followup.cmd"
 del "%TEMP%\galaxy_uninstall_followup.cmd" 2>nul
 echo.

@@ -15,6 +15,15 @@ import launcher
 PROJECT=install_record.PROJECT
 FOLLOWUP=os.path.join(os.environ.get('TEMP') or PROJECT,'galaxy_uninstall_followup.cmd')
 DRYRUN=os.environ.get('GALAXY_UNINSTALL_DRYRUN')=='1'
+# Everything the compiler puts in its folder. Only these are deleted, so a folder that also
+# holds other things (say the bat was dropped on the Desktop) keeps them.
+COMPILER_FILES={
+    '.gitattributes','.gitignore','README.md','VERSION','install_record.py','launcher.py',
+    'run.sh','server.py','uninstall.py','push_update.py','static','templates','__pycache__',
+    'compilor_data.json','installed_by_galaxy.json','installed_by_galaxy.json.tmp',
+    '.galaxy_python_installed','.stop_request','Galaxy Compiler.lnk','給別人使用前請看.txt',
+    '.galaxy_files','.galaxy_files.tmp',
+}
 WINGET_LABELS={
     'BrechtSanders.WinLibs.POSIX.UCRT':'C++ 編譯器 g++ (WinLibs)',
     'Microsoft.OpenJDK.21':'Java JDK 21',
@@ -173,7 +182,51 @@ def remove(plan,record):
     return failed
 
 
-def write_followup(python,delete_folder):
+def compiler_bat(path):
+    """Our .bat files, also after the user renamed them (README allows that)."""
+    try:
+        with open(path,'rb') as f:
+            body=f.read(20000)
+    except OSError:
+        return False
+    return any(k in body for k in (b'launcher.py',b'uninstall.py',b'push_update.py'))
+
+
+def folder_items(running_bat):
+    """(compiler items to delete, other items to keep). The running bat is left for the
+    follow-up script: cmd still reads it until it exits."""
+    ours,others=[],[]
+    running=os.path.normcase(os.path.abspath(running_bat)) if running_bat else ''
+    for name in sorted(os.listdir(PROJECT)):
+        path=os.path.join(PROJECT,name)
+        if os.path.normcase(path)==running:
+            continue
+        if name in COMPILER_FILES or (name.lower().endswith('.bat') and compiler_bat(path)):
+            ours.append(path)
+        else:
+            others.append(name)
+    return ours,others
+
+
+def delete_items(paths):
+    failed=[]
+    for path in paths:
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+        except OSError:
+            failed.append(os.path.basename(path))
+    return failed
+
+
+def cmd_value(text):
+    # Values go into `set "NAME=value"` lines of a .cmd file, where % would be expanded.
+    return text.replace('%','%%')
+
+
+def write_followup(python,delete_folder,running_bat):
     lines=['@echo off','chcp 65001 >nul','cd /d "%TEMP%"']
     if python:
         ids=[python.get('winget_id') or 'Python.Python.3.12']+(['Python.Launcher'] if python.get('launcher_new') else [])
@@ -182,16 +235,26 @@ def write_followup(python,delete_folder):
             lines.append(f'echo [移除] 移除 {pkg} 中...')
             lines.append(f'echo [移除]   (測試模式,不執行) {cmd}' if DRYRUN else cmd)
     if delete_folder:
-        lines+=['echo.',
-                'echo [移除] 全部完成。按任意鍵關閉視窗,編譯器資料夾會在視窗關閉後刪除。',
+        # PowerShell reads the paths from environment variables, so no character in a
+        # folder name (&, %, spaces, Chinese...) can break the command line.
+        lines+=[f'set "GALAXY_DIR={cmd_value(PROJECT)}"',
+                f'set "GALAXY_BAT={cmd_value(running_bat or "")}"',
+                f'set "GALAXY_FOLLOWUP={cmd_value(FOLLOWUP)}"',
+                'echo.',
+                'echo [移除] 全部完成。按任意鍵關閉視窗。',
                 'pause >nul',
-                f'start "" /min cmd /c "ping -n 3 127.0.0.1 >nul & rmdir /s /q "{PROJECT}" & del "{FOLLOWUP}""',
+                'start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command '
+                '"Start-Sleep 3; if ($env:GALAXY_BAT) { Remove-Item -LiteralPath $env:GALAXY_BAT -Force -ErrorAction SilentlyContinue }; '
+                'if (-not (Get-ChildItem -LiteralPath $env:GALAXY_DIR -Force -ErrorAction SilentlyContinue)) '
+                '{ Remove-Item -LiteralPath $env:GALAXY_DIR -Force -ErrorAction SilentlyContinue }; '
+                'Remove-Item -LiteralPath $env:GALAXY_FOLLOWUP -Force -ErrorAction SilentlyContinue"',
                 'exit']
     with open(FOLLOWUP,'w',encoding='utf-8',newline='\r\n') as f:
         f.write('\n'.join(lines)+'\n')
 
 
 def main():
+    running_bat=sys.argv[1] if len(sys.argv)>1 else ''
     try:
         os.remove(FOLLOWUP)
     except OSError:
@@ -202,16 +265,16 @@ def main():
 
     removed_python=False
     if has_work(plan):
-        if not confirm_twice('上面列出的東西'):
-            say('已取消,什麼都沒有刪。')
-            return
-        launcher.stop(quiet=True)  # a running server would keep files in use
-        failed=remove(plan,record)
-        removed_python=bool(plan['python'])
-        if failed:
-            say('這些沒有刪掉 (可能需要系統管理員權限,或檔案正在使用中):')
-            for f in failed:
-                say('  - '+f)
+        if confirm_twice('上面列出的東西'):
+            launcher.stop(quiet=True)  # a running server would keep files in use
+            failed=remove(plan,record)
+            removed_python=bool(plan['python'])
+            if failed:
+                say('這些沒有刪掉 (可能需要系統管理員權限,或檔案正在使用中):')
+                for f in failed:
+                    say('  - '+f)
+        else:
+            say('好,上面這些都不刪。')
     else:
         say('沒有找到這個編譯器安裝的東西。')
 
@@ -220,10 +283,20 @@ def main():
     if os.path.isdir(os.path.join(PROJECT,'.git')):
         say('這是開發用資料夾 (有 .git),不提供自動刪除資料夾。')
     else:
-        say(f'最後:要連同編譯器資料夾一起刪除嗎?\n[移除]   {PROJECT}')
-        say('裡面的 compilor_data.json 是你所有的專案,刪除後無法復原。')
-        if confirm_twice('整個編譯器資料夾 (包含所有專案)'):
+        ours,others=folder_items(running_bat)
+        say(f'最後:要刪除編譯器資料夾裡的編譯器檔案嗎?\n[移除]   {PROJECT}')
+        say('包含 compilor_data.json (你所有的專案),刪除後無法復原。')
+        if others:
+            say('資料夾裡這些不是編譯器的東西不會被刪,資料夾也會保留:')
+            for name in others[:15]:
+                say('  - '+name)
+            if len(others)>15:
+                say(f'  ...還有 {len(others)-15} 個')
+        if confirm_twice('編譯器檔案 (包含所有專案)'):
             launcher.stop(quiet=True)
+            failed=delete_items(ours)
+            if failed:
+                say('這些沒有刪掉 (可能正在使用中):'+', '.join(failed))
             delete_folder=True
         else:
             say('保留資料夾。')
@@ -231,8 +304,8 @@ def main():
     if removed_python or delete_folder:
         if removed_python:
             say('Python 會在這個程式結束後移除。')
-        write_followup(plan['python'] if removed_python else None,delete_folder)
-        if removed_python:
+        write_followup(plan['python'] if removed_python else None,delete_folder,running_bat)
+        if removed_python and not delete_folder:
             record['python']=None
             install_record.save(record)
     say('完成。')
