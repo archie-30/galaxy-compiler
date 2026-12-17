@@ -16,6 +16,8 @@ import webbrowser
 import zipfile
 from ctypes import wintypes
 
+import install_record
+
 PROJECT=os.path.dirname(os.path.abspath(__file__))
 SERVER=os.path.join(PROJECT,'server.py')
 STOP_FILE=os.path.join(PROJECT,'.stop_request')
@@ -142,10 +144,24 @@ def have_packages():
         return False
 
 
+def pip_names():
+    res=subprocess.run([sys.executable,'-m','pip','list','--format=json','--disable-pip-version-check'],capture_output=True,text=True)
+    try:
+        return {p['name'].lower() for p in json.loads(res.stdout)}
+    except ValueError:
+        return None
+
+
 def pip_install():
     say('安裝 Python 套件中...')
+    before=pip_names()
     base=[sys.executable,'-m','pip','install','--disable-pip-version-check']+PIP_PACKAGES
-    if subprocess.run(base).returncode!=0 and subprocess.run(base+['--user']).returncode!=0:
+    ok=subprocess.run(base).returncode==0 or subprocess.run(base+['--user']).returncode==0
+    after=pip_names()
+    if before is not None and after is not None:
+        # Only what this install added (flask and its dependencies), never what was already there.
+        install_record.add('pip',sorted(after-before))
+    if not ok:
         return False
     importlib.invalidate_caches()
     return have_packages()
@@ -186,7 +202,11 @@ def ensure_requirements():
         say('安裝 '+label+' 中...')
         subprocess.run([winget,'install','-e','--id',pkg,'--accept-package-agreements','--accept-source-agreements'])
         refresh_path()
-        say(('已安裝 ' if installed() else '錯誤:安裝失敗 ')+label.split(' (')[0])
+        if installed():
+            install_record.add('winget',[pkg])
+            say('已安裝 '+label.split(' (')[0])
+        else:
+            say('錯誤:安裝失敗 '+label.split(' (')[0])
     return True
 
 
@@ -212,7 +232,8 @@ VERSION_API_URL=f'https://api.github.com/repos/{REPO}/contents/VERSION?ref={BRAN
 ZIP_URL=f'https://github.com/{REPO}/archive/refs/heads/{BRANCH}.zip'
 VERSION_FILE=os.path.join(PROJECT,'VERSION')
 # Top-level names an update must never touch (user data, local-only files).
-UPDATE_SKIP={'compilor_data.json','.git','.stop_request','Galaxy Compiler.lnk'}
+UPDATE_SKIP={'compilor_data.json','.git','.stop_request','Galaxy Compiler.lnk',
+             'installed_by_galaxy.json','.galaxy_python_installed'}
 
 
 def fetch(url,timeout,accept=None):

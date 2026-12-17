@@ -84,6 +84,11 @@ def setup_gcc_system_pch(compiler):
         for header in targets:
             log(f"Precompiling header for faster builds: {header}")
             subprocess.run([compiler,'-O0','-g0','-pipe','-x','c++-header',header,'-o',header+'.gch'],capture_output=True,text=True,timeout=180)
+        try:
+            import install_record  # so 移除編譯器.bat can delete these files later
+            install_record.add('gch',[h+'.gch' for h in targets if os.path.exists(h+'.gch')])
+        except Exception:
+            pass
     except Exception as e:
         log(f"Precompiled header setup skipped: {e}")
 
@@ -467,11 +472,39 @@ def forget_session(sid):
 connected_sids=set()
 connected_lock=threading.Lock()
 idle_timer=None
-# Seconds to wait after the last browser tab closes before the server shuts itself down.
-# The grace period lets a page refresh (disconnect, then reconnect) keep the server alive.
-# Set GALAXY_KEEP_RUNNING=1 to turn auto-shutdown off.
-IDLE_GRACE=float(os.environ.get('GALAXY_IDLE_GRACE','60'))
+# Auto-shutdown (set GALAXY_KEEP_RUNNING=1 to turn both rules off):
+# - IDLE_GRACE: seconds after the last browser tab closes. The grace period also lets a
+#   page refresh (disconnect, then reconnect) keep the server alive.
+# - IDLE_LIMIT: seconds with no user activity (typing, clicking, running, saving),
+#   even with tabs still open. The page reports activity through 'user_activity'.
+IDLE_GRACE=float(os.environ.get('GALAXY_IDLE_GRACE','300'))
+IDLE_LIMIT=float(os.environ.get('GALAXY_IDLE_LIMIT','1800'))
 KEEP_RUNNING=os.environ.get('GALAXY_KEEP_RUNNING')=='1'
+last_activity=time.time()
+
+def touch_activity():
+    global last_activity
+    last_activity=time.time()
+
+@app.before_request
+def note_http_activity():
+    if request.method=='POST':  # project saves
+        touch_activity()
+
+def watch_idle():
+    while True:
+        time.sleep(min(15,max(1,IDLE_LIMIT/4)))
+        if time.time()-last_activity<IDLE_LIMIT:
+            continue
+        minutes=round(IDLE_LIMIT/60)
+        log(f"No activity for {minutes} minutes, shutting down...")
+        with connected_lock:
+            has_tabs=bool(connected_sids)
+        if has_tabs:
+            socketio.emit('server_closing',{'message':f'編譯器閒置超過 {minutes} 分鐘,已自動關閉。要繼續使用,請重新雙擊「檢查更新並啟動.bat」。'})
+            time.sleep(1)  # let the notice reach the page before exiting
+        kill_existing_process()
+        os._exit(0)
 
 def shutdown_if_idle():
     with connected_lock:
@@ -489,6 +522,11 @@ def handle_connect(*args):
         if idle_timer is not None:
             idle_timer.cancel()
             idle_timer=None
+    touch_activity()
+
+@socketio.on('user_activity')
+def handle_user_activity(*args):
+    touch_activity()
 
 @socketio.on('disconnect')
 def handle_disconnect(*args):
@@ -506,6 +544,7 @@ def handle_disconnect(*args):
 
 @socketio.on('run_code_v2')
 def handle_run_code(data):
+    touch_activity()
     sid=request.sid
     kill_existing_process(sid)
     lang=data.get('lang','cpp')
@@ -797,6 +836,7 @@ def handle_run_code(data):
 
 @socketio.on('send_input')
 def handle_input(data):
+    touch_activity()
     with runs_lock:
         run=runs.get(request.sid)
     if run is None:
@@ -812,6 +852,7 @@ def handle_input(data):
 
 @socketio.on('stop_code')
 def handle_stop(*args):
+    touch_activity()
     kill_existing_process(request.sid)
     emit('program_output',{'data':"\n[Program Stopped]"})
 
@@ -834,6 +875,8 @@ if __name__=='__main__':
     try: os.remove(STOP_FILE)
     except OSError: pass
     threading.Thread(target=watch_stop_file,daemon=True).start()
+    if not KEEP_RUNNING:
+        threading.Thread(target=watch_idle,daemon=True).start()
     shutil.rmtree(os.path.join(base_workspace_dir(),'sessions'),ignore_errors=True)  # leftovers from tabs of an earlier run
     _pch_compiler=shutil.which("clang++") or shutil.which("g++")
     if _pch_compiler:

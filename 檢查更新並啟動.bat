@@ -21,7 +21,10 @@ echo [compilor p] 這台電腦還沒有安裝 Python (編譯器必須要有 Pyth
 where winget >nul 2>&1 || goto manual_python
 choice /m "[compilor p] 要現在自動下載安裝 Python 3.12 嗎"
 if errorlevel 2 exit /b 1
+set "PYL=launcher_new"
+where py >nul 2>&1 && set "PYL="
 winget install -e --id Python.Python.3.12 --scope user --accept-package-agreements --accept-source-agreements --override "/quiet InstallAllUsers=0 PrependPath=1 Include_launcher=1"
+if not errorlevel 1 >".galaxy_python_installed" echo Python.Python.3.12 %PYL%
 call :find_python
 if not defined PYEXE (
     echo [compilor p] Python 安裝完成,請關閉這個視窗後再雙擊一次 start_compiler.bat

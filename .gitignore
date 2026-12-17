@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 galaxy_pch.h
 *.pch
+installed_by_galaxy.json
+installed_by_galaxy.json.tmp
+.galaxy_python_installed

@@ -94,7 +94,7 @@ def sync_with_remote():
 
 def forbidden(name):
     base=name.replace('\\','/').split('/')[0]
-    return base=='compilor_data.json' or base.startswith('_backup_pc') or base=='.stop_request' or name.lower().endswith('.lnk')
+    return base=='compilor_data.json' or base.startswith('_backup_pc') or base in ('.stop_request','installed_by_galaxy.json','.galaxy_python_installed') or name.lower().endswith('.lnk')
 
 
 def parse_version(text):

@@ -1,6 +1,26 @@
 <script>
     var socket;
     try { socket=io(); } catch(e) { console.error("Socket.io fail to load",e); }
+    if(socket) {
+        // Tell the server someone is using the page (at most once a minute) so it
+        // doesn't auto-close while you are only typing; see IDLE_LIMIT in server.py.
+        var lastActivityPing=0;
+        var reportActivity=function() {
+            var now=Date.now();
+            if(now-lastActivityPing<60000||!socket.connected) return;
+            lastActivityPing=now;
+            socket.emit('user_activity');
+        };
+        ['keydown','mousedown','wheel','touchstart'].forEach(function(t) {
+            document.addEventListener(t,reportActivity,{capture:true,passive:true});
+        });
+        socket.on('server_closing',function(d) {
+            var b=document.createElement('div');
+            b.textContent=(d&&d.message)||'編譯器已自動關閉。';
+            b.style.cssText='position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:99999;background:#b91c1c;color:#fff;padding:10px 16px;border-radius:8px;font:14px sans-serif;box-shadow:0 4px 12px rgba(0,0,0,.4);max-width:90vw;text-align:center';
+            document.body.appendChild(b);
+        });
+    }
 
     var isRunning=false;
     var statusDot=document.getElementById('status-indicator');
