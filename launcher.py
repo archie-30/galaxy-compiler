@@ -208,15 +208,28 @@ def wait_ready(console,timeout=90):
 REPO='archie-30/galaxy-compiler'
 BRANCH='main'
 VERSION_URL=f'https://raw.githubusercontent.com/{REPO}/{BRANCH}/VERSION'
+VERSION_API_URL=f'https://api.github.com/repos/{REPO}/contents/VERSION?ref={BRANCH}'
 ZIP_URL=f'https://github.com/{REPO}/archive/refs/heads/{BRANCH}.zip'
 VERSION_FILE=os.path.join(PROJECT,'VERSION')
 # Top-level names an update must never touch (user data, local-only files).
 UPDATE_SKIP={'compilor_data.json','.git','.stop_request','Galaxy Compiler.lnk'}
 
 
-def fetch(url,timeout):
-    req=urllib.request.Request(url,headers={'User-Agent':'galaxy-compiler-updater'})
-    return urllib.request.urlopen(req,timeout=timeout).read()
+def fetch(url,timeout,accept=None):
+    headers={'User-Agent':'galaxy-compiler-updater'}
+    if accept:
+        headers['Accept']=accept
+    return urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=timeout).read()
+
+
+def fetch_remote_version():
+    """The GitHub API is nearly instant; raw.githubusercontent.com can serve a stale
+    copy for up to 5 minutes after a push, so it is only the fallback (the API allows
+    60 anonymous requests per hour per IP, which a shared network could use up)."""
+    try:
+        return fetch(VERSION_API_URL,6,'application/vnd.github.raw+json').decode('utf-8','replace').strip()
+    except Exception:
+        return fetch(VERSION_URL,6).decode('utf-8','replace').strip()
 
 
 def parse_version(text):
@@ -252,7 +265,7 @@ def check_update():
         say('這是開發用資料夾(有 .git),略過自動更新')
         return False
     try:
-        remote=fetch(VERSION_URL,6).decode('utf-8','replace').strip()
+        remote=fetch_remote_version()
     except Exception:
         say('無法連線到 GitHub,略過檢查更新')
         return False
