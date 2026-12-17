@@ -1,2 +1,5 @@
 *.bat text eol=crlf
 *.sh text eol=lf
+# dev-only tools: kept out of the GitHub zip that users download
+推送更新至github.bat export-ignore
+push_update.py export-ignore
