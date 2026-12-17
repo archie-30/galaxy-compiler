@@ -1,6 +1,17 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
+if exist "launcher.py" goto have_files
+echo [compilor p] 第一次使用,正在從 GitHub 下載編譯器 (需要網路)...
+set "SELF_NAME=%~nx0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $t=Join-Path $env:TEMP ('galaxy_'+[guid]::NewGuid()); New-Item -ItemType Directory $t | Out-Null; $z=$t+'\z.zip'; Invoke-WebRequest 'https://github.com/archie-30/galaxy-compiler/archive/refs/heads/main.zip' -OutFile $z -UseBasicParsing; Expand-Archive $z -DestinationPath $t; $src=Join-Path $t 'galaxy-compiler-main'; Get-ChildItem $src -Force | Where-Object { $_.Name -ne $env:SELF_NAME } | Copy-Item -Destination (Get-Location).Path -Recurse -Force; Remove-Item $t -Recurse -Force"
+if not exist "launcher.py" (
+    echo [compilor p] 錯誤:下載失敗,請檢查網路後再雙擊一次
+    pause
+    exit /b 1
+)
+echo [compilor p] 下載完成
+:have_files
 call :find_python
 if not defined PYEXE goto install_python
 "%PYEXE%" launcher.py start || pause & exit /b
