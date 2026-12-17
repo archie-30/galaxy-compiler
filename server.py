@@ -464,9 +464,45 @@ def forget_session(sid):
         shutil.rmtree(path,ignore_errors=True)
     threading.Thread(target=remove_later,daemon=True).start()
 
+connected_sids=set()
+connected_lock=threading.Lock()
+idle_timer=None
+# Seconds to wait after the last browser tab closes before the server shuts itself down.
+# The grace period lets a page refresh (disconnect, then reconnect) keep the server alive.
+# Set GALAXY_KEEP_RUNNING=1 to turn auto-shutdown off.
+IDLE_GRACE=float(os.environ.get('GALAXY_IDLE_GRACE','60'))
+KEEP_RUNNING=os.environ.get('GALAXY_KEEP_RUNNING')=='1'
+
+def shutdown_if_idle():
+    with connected_lock:
+        if connected_sids:
+            return
+    log("All browser tabs are closed, shutting down...")
+    kill_existing_process()
+    os._exit(0)
+
+@socketio.on('connect')
+def handle_connect(*args):
+    global idle_timer
+    with connected_lock:
+        connected_sids.add(request.sid)
+        if idle_timer is not None:
+            idle_timer.cancel()
+            idle_timer=None
+
 @socketio.on('disconnect')
 def handle_disconnect(*args):
+    global idle_timer
     forget_session(request.sid)
+    with connected_lock:
+        connected_sids.discard(request.sid)
+        if connected_sids or KEEP_RUNNING:
+            return
+        if idle_timer is not None:
+            idle_timer.cancel()
+        idle_timer=threading.Timer(IDLE_GRACE,shutdown_if_idle)
+        idle_timer.daemon=True
+        idle_timer.start()
 
 @socketio.on('run_code_v2')
 def handle_run_code(data):

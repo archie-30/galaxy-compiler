@@ -1,4 +1,4 @@
-"""Windows launcher used by start_compiler.bat / stop_compiler.bat."""
+"""Windows launcher used by 檢查更新並啟動.bat (also: launcher.py stop)."""
 import ctypes
 import importlib
 import io
