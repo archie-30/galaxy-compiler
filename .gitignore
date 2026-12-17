@@ -1,0 +1,8 @@
+compilor_data.json
+_backup_pc_*/
+*.lnk
+.stop_request
+__pycache__/
+*.pyc
+galaxy_pch.h
+*.pch

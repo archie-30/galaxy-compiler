@@ -1,0 +1,76 @@
+<script>
+    function loadSettings() {
+        const savedLang=localStorage.getItem("galaxy_lang")||'cpp';
+        currentLang=savedLang;
+        if(typeof updateLangUI==='function') updateLangUI(savedLang);
+
+        const savedLayout=localStorage.getItem("galaxy_layout")||'right';
+        const savedTheme=localStorage.getItem("galaxy_theme")||'modern';
+        const savedFontSize=parseInt(localStorage.getItem("galaxy_font_size"))||14;
+        const savedProblemFontSize=parseInt(localStorage.getItem("galaxy_problem_font_size"))||14;
+        const savedOutputMode='default';
+        enableAnimations=!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+        fontSize=savedFontSize;
+        if(typeof applyFontSize==='function') applyFontSize();
+        
+        problemFontSize=savedProblemFontSize;
+        if(typeof applyProblemFontSize==='function') applyProblemFontSize();
+
+        if(typeof setTheme==='function') setTheme(savedTheme,false);
+        if(typeof selectOutputMode==='function') selectOutputMode(savedOutputMode);
+        if(typeof changeLayout==='function') changeLayout(savedLayout);
+
+        if(typeof initProjects==='function') initProjects();
+
+        const isOutputOpen=localStorage.getItem('galaxy_output_open')==='true';
+        if(isOutputOpen) {
+            if(typeof toggleOutputPanel==='function') toggleOutputPanel(true);
+        } else {
+            if(typeof toggleOutputPanel==='function') toggleOutputPanel(false);
+        }
+    }
+
+    document.getElementById('editor-tabs').addEventListener('wheel', function(e) {
+        if(e.deltaY!==0) {
+            e.preventDefault();
+            this.scrollLeft+=e.deltaY;
+        }
+    }, {passive:false});
+
+    if(window.visualViewport) {
+        const handleViewportResize=()=>{
+            document.body.style.height=window.visualViewport.height+'px';
+            window.scrollTo(0,0);
+        };
+        window.visualViewport.addEventListener('resize',handleViewportResize);
+        window.visualViewport.addEventListener('scroll',handleViewportResize);
+        handleViewportResize();
+    }
+
+    loadSettings();
+    if(typeof initServerStore==='function') initServerStore();
+
+    (function bootFinish() {
+        const splash=document.getElementById('boot-splash');
+        if(!splash) return;
+        const statusText=document.getElementById('boot-status-text');
+        if(statusText) statusText.textContent='Connecting';
+        let finished=false;
+        const finish=function() {
+            if(finished) return;
+            finished=true;
+            if(statusText) statusText.textContent='Ready';
+            splash.classList.add('ready');
+            const wait=Math.max(550,1700-performance.now());
+            setTimeout(function() {
+                splash.classList.add('leaving');
+                setTimeout(function(){ splash.remove(); },700);
+            },wait);
+        };
+        if(typeof socket!=='undefined'&&socket) {
+            if(socket.connected) finish(); else socket.once('connect',finish);
+        }
+        setTimeout(finish,3000);
+    })();
+</script>

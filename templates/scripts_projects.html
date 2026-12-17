@@ -1,0 +1,1488 @@
+<script>
+    function adjustColorBrightness(hex, percent) {
+        if (!hex || hex.charAt(0) !== '#') return hex;
+        let R = parseInt(hex.substring(1, 3), 16);
+        let G = parseInt(hex.substring(3, 5), 16);
+        let B = parseInt(hex.substring(5, 7), 16);
+        R = parseInt(R * (100 + percent) / 100);
+        G = parseInt(G * (100 + percent) / 100);
+        B = parseInt(B * (100 + percent) / 100);
+        R = (R < 255) ? R : 255;
+        G = (G < 255) ? G : 255;
+        B = (B < 255) ? B : 255;
+        R = (R > 0) ? R : 0;
+        G = (G > 0) ? G : 0;
+        B = (B > 0) ? B : 0;
+        let rHex = R.toString(16).padStart(2, '0');
+        let gHex = G.toString(16).padStart(2, '0');
+        let bHex = B.toString(16).padStart(2, '0');
+        return `#${rHex}${gHex}${bHex}`;
+    }
+
+    function getUncategorizedCount() {
+        return projects.filter(p => p.id !== 'main' && !p.folderId).length;
+    }
+
+    function getFolderProjectCount(folderId) {
+        return projects.filter(p => p.folderId === folderId).length;
+    }
+
+    function openFileConfirm() {
+        if(isRunning||isReorderMode) return;
+        showConfirm("Open File", "Opening a file will overwrite current code.\nAre you sure you want to continue?", triggerFileSelect);
+    }
+
+    function triggerFileSelect() {
+        const fileInput=document.getElementById('file-input');
+        fileInput.accept=langInfo().ext;
+        fileInput.click();
+    }
+
+    document.getElementById('file-input').addEventListener('change', function(e) {
+        const file=e.target.files[0];
+        if(!file) return;
+        const filename=file.name.toLowerCase();
+        const info=langInfo();
+        if(!filename.endsWith(info.ext)) { showModal("Error", `Please select a valid ${info.title} file (${info.ext})`); this.value=''; return; }
+        const reader=new FileReader();
+        reader.onload=function(e) { editor.setValue(e.target.result); saveCurrentProject(); };
+        reader.readAsText(file); this.value='';
+    });
+
+    function updateProjectListActiveState() {
+        document.querySelectorAll('.problem-item').forEach(item=>{
+            if(item.dataset.type === 'folder') return;
+            const idx=parseInt(item.dataset.index);
+            if(idx===activeProjectIndex) item.classList.add('active');
+            else item.classList.remove('active');
+        });
+    }
+
+    function updateEditorTabsActiveState() {
+        const project=projects[activeProjectIndex];
+        document.querySelectorAll('.editor-tab').forEach(tab=>{
+            const tabIdx=parseInt(tab.dataset.index);
+            if(tabIdx===project.activeFileIndex) tab.classList.add('active');
+            else tab.classList.remove('active');
+        });
+    }
+
+    function renderEditorTabs(insertedIdx=-1) {
+        const project=projects[activeProjectIndex];
+        const tabsContainer=document.getElementById('editor-tabs');
+        tabsContainer.innerHTML='';
+        
+        if(!project.files) {
+            project.files=[{name:langInfo().main, code:project.code||''}]; project.activeFileIndex=0;
+        }
+        
+        project.files.forEach((file, index)=>{
+            const isMainFile=isMainFileName(file.name);
+            const tab=document.createElement('div');
+            tab.className=`editor-tab ${index===project.activeFileIndex?'active':''}`;
+            tab.dataset.index=index; tab.onclick=()=>switchFile(index);
+            tab.ondblclick=(e)=>{ if(!isMainFile&&!isReorderMode) renameFile(index,e); };
+
+            if(isReorderMode) attachTabSortable(tab);
+            
+            const nameSpan=document.createElement('span'); nameSpan.className='editor-tab-name select-none'; nameSpan.innerText=file.name;
+            tab.appendChild(nameSpan);
+            
+            if(index===insertedIdx&&enableAnimations) {
+                tab.classList.add('is-inserting');
+                requestAnimationFrame(()=>{ requestAnimationFrame(()=>{ tab.classList.remove('is-inserting'); }); });
+            }
+            tabsContainer.appendChild(tab);
+        });
+        
+        if(project.files.length<9&&!isReorderMode) {
+            const addBtn=document.createElement('button'); addBtn.id='add-file-btn'; addBtn.onclick=requestNewFile; addBtn.style.marginBottom='1.5px';
+            addBtn.className='w-6 h-6 flex items-center justify-center rounded hover:bg-[#3c3c3c] text-gray-400 hover:text-white transition-colors flex-shrink-0 relative z-10 ml-1 mr-2';
+            addBtn.title='Add New File (Max 9)'; addBtn.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>';
+            tabsContainer.appendChild(addBtn);
+        }
+    }
+
+    function switchFile(index, discardCurrent=false) {
+        if(isReorderMode) return;
+        const project=projects[activeProjectIndex];
+        if(!discardCurrent&&index===project.activeFileIndex&&editor.getValue()===project.files[index].code) return;
+        
+        if(!discardCurrent&&project.files[project.activeFileIndex]) {
+            const cur=editor.getCursor(); const scroll=editor.getScrollInfo();
+            project.files[project.activeFileIndex].code=editor.getValue();
+            project.files[project.activeFileIndex].history=editor.getHistory();
+            project.files[project.activeFileIndex].cursorPos=cur;
+            project.files[project.activeFileIndex].scrollPos={left:scroll.left, top:scroll.top};
+        }
+        
+        project.activeFileIndex=index; isChangingProject=true;
+        const codeWrapper=document.getElementById('code-wrapper'); codeWrapper.classList.remove('animate-tab-switch'); void codeWrapper.offsetWidth; codeWrapper.classList.add('animate-tab-switch');
+        editor.setValue(project.files[index].code||"");
+        
+        if(project.files[index].history) editor.setHistory(project.files[index].history);
+        else editor.clearHistory();
+        editor.refresh();
+        
+        const newFile=project.files[index];
+        if(newFile.cursorPos) { 
+            editor.setCursor(newFile.cursorPos); 
+        } else { 
+            editor.setCursor({line:0,ch:0}); 
+        }
+        
+        requestAnimationFrame(function() {
+            editor.refresh();
+            editor.focus();
+        });
+        
+        if(newFile.scrollPos) { 
+            setTimeout(() => { editor.scrollTo(newFile.scrollPos.left, newFile.scrollPos.top); editor.refresh(); }, 60);
+        } else { 
+            setTimeout(() => { editor.scrollTo(0, 0); editor.refresh(); }, 60);
+        }
+        
+        isChangingProject=false; updateEditorTabsActiveState(); saveProjectsToStorage();
+    }
+
+    function requestNewFile() {
+        if(isRunning||isReorderMode) return;
+        const project=projects[activeProjectIndex];
+        if(project.files.length>=9) return;
+        let count=project.files.length; let position=count+1;
+        let ext=currentLang==='cpp'?((position%2===0)?'.cpp':'.h'):langInfo().ext; let defaultName=(currentLang==='java'?'Class':'file')+count+ext;
+        showInputModal("New File", "Enter file name:", defaultName, defaultName, (name)=>{
+            if(project.files.some(f=>f.name===name)) { showModal("Error", "File name already exists."); return; }
+            let code="";
+            if(currentLang==='java'&&/^[A-Za-z_$][\w$]*\.java$/.test(name)) code='public class '+name.slice(0,-5)+'{\n    \n}';
+            project.files.push({name:name, code:code}); renderEditorTabs(); switchFile(project.files.length-1);
+        });
+    }
+    
+    function renameFile(index, event) {
+        if(isRunning||isReorderMode) return;
+        if(event) event.stopPropagation();
+        const project=projects[activeProjectIndex]; const file=project.files[index];
+        if(!file||isMainFileName(file.name)) return; 
+        
+        showInputModal("Rename File", "Enter new file name:", "", file.name, (newName)=>{
+            if(newName===file.name) return;
+            if(project.files.some(f=>f.name===newName)) { showModal("Error", "File name already exists."); return; }
+            file.name=newName; renderEditorTabs(); saveProjectsToStorage();
+        }, ()=>{ deleteFile(index,false); });
+    }
+    
+    function deleteFile(index, skipConfirm=false) {
+        if(isRunning||isReorderMode) return;
+        const project=projects[activeProjectIndex]; const file=project.files[index];
+        if(!file||isMainFileName(file.name)) return;
+        
+        const performDelete=()=>{
+            project.files.splice(index,1);
+            if(project.activeFileIndex===index) {
+                switchFile(Math.max(0,index-1),true);
+            } else if(project.activeFileIndex>index) {
+                project.activeFileIndex-=1;
+            }
+            renderEditorTabs(); saveProjectsToStorage();
+            if(typeof editor!=='undefined') requestAnimationFrame(function(){ editor.refresh(); });
+        };
+
+        if(skipConfirm) {
+            const tabsContainer=document.getElementById('editor-tabs'); const itemEl=tabsContainer.children[index];
+            if(itemEl&&enableAnimations) { itemEl.classList.add('is-deleting'); setTimeout(performDelete,300); } 
+            else performDelete(); return;
+        }
+        showConfirm("Delete File", `Are you sure you want to delete ${file.name}?`, ()=>{
+            const tabsContainer=document.getElementById('editor-tabs'); const itemEl=tabsContainer.children[index];
+            if(itemEl&&enableAnimations) { itemEl.classList.add('is-deleting'); setTimeout(performDelete,300); } 
+            else performDelete();
+        });
+    }
+
+    function initProjects(source=null) {
+        if(!source&&serverStore.cache[currentLang]) { try { source=JSON.parse(serverStore.cache[currentLang]); } catch(e) { source=null; } }
+        try {
+            const savedFolders=source?JSON.stringify(source.folders||[]):localStorage.getItem(`galaxy_folders_${currentLang}`);
+            if(savedFolders) folders=JSON.parse(savedFolders); else folders=[];
+        } catch(e) { folders=[]; }
+
+        try {
+            const savedProjects=source&&Array.isArray(source.projects)&&source.projects.length?JSON.stringify(source.projects):localStorage.getItem(`galaxy_projects_${currentLang}`);
+            const mainName=langInfo().main;
+            
+            if(savedProjects) {
+                projects=JSON.parse(savedProjects);
+                projects.forEach(p=>{
+                    if(!p.files) {
+                        p.files=[{name:mainName, code:p.code||''}]; p.activeFileIndex=0;
+                        if(p.defaultCode) p.defaultFiles=[{name:mainName, code:p.defaultCode}];
+                        delete p.code; delete p.defaultCode;
+                    }
+                    if(p.testMode&&p.defaultFiles) p.files=JSON.parse(JSON.stringify(p.defaultFiles));
+                });
+                
+                const mainIndex=projects.findIndex(p=>p.id==='main');
+                if(mainIndex===-1) projects.unshift({id:'main', title:'main', files:[{name:mainName, code:(typeof getHelloWorld==='function')?getHelloWorld(currentLang):''}], activeFileIndex:0, desc:'', folderId:null});
+                else if(mainIndex>0) { const mainProject=projects.splice(mainIndex,1)[0]; projects.unshift(mainProject); }
+                projects[0].title='main';
+            } else {
+                projects=[{id:'main', title:'main', files:[{name:mainName, code:(typeof getHelloWorld==='function')?getHelloWorld(currentLang):''}], activeFileIndex:0, desc:'', folderId:null}];
+            }
+            
+            const savedIndex=parseInt(localStorage.getItem(`galaxy_active_project_${currentLang}`)||"0");
+            activeProjectIndex=(savedIndex>=0&&savedIndex<projects.length)?savedIndex:0;
+        } catch(e) {
+            projects=[{id:'main', title:'main', files:[{name:langInfo().main, code:(typeof getHelloWorld==='function')?getHelloWorld(currentLang):''}], activeFileIndex:0, desc:'', folderId:null}];
+            activeProjectIndex=0;
+        }
+        
+        seedSyncSigs(currentLang);
+        renderProjectList(); loadProject(activeProjectIndex);
+    }
+
+    let projectSaveTimer=null,projectSavePending=null;
+    const DATA_LANGS=['cpp','python','java'];
+    const serverStore={ready:false,offline:false,pending:{},cache:{},timer:null,busy:false,retry:null};
+    const syncSigs={};
+    const syncDeleted={};
+    function setSaveStatus(state) {
+        const savedIcon=document.getElementById('save-icon-saved'); const savingIcon=document.getElementById('save-icon-saving'); const saveText=document.getElementById('save-text');
+        if(!saveText) return;
+        saveText.classList.remove('text-gray-400','text-yellow-500','text-red-500','text-orange-400');
+        if(state==='saving') {
+            if(savedIcon) savedIcon.classList.add('hidden'); if(savingIcon) savingIcon.classList.remove('hidden');
+            saveText.innerText='Saving...'; saveText.classList.add('text-yellow-500');
+        } else if(state==='saved') {
+            if(savingIcon) savingIcon.classList.add('hidden'); if(savedIcon) savedIcon.classList.remove('hidden');
+            saveText.innerText='Saved'; saveText.classList.add('text-gray-400');
+        } else if(state==='local') {
+            if(savingIcon) savingIcon.classList.add('hidden'); if(savedIcon) savedIcon.classList.add('hidden');
+            saveText.innerText='Unsynced'; saveText.classList.add('text-orange-400');
+        } else {
+            if(savingIcon) savingIcon.classList.add('hidden'); if(savedIcon) savedIcon.classList.add('hidden');
+            saveText.innerText='Save failed'; saveText.classList.add('text-red-500');
+        }
+    }
+    function showSaveStatus() { setSaveStatus('saving'); }
+    function writeProjectsToStorage(key,data) {
+        try {
+            localStorage.setItem(key,data);
+            return localStorage.getItem(key)===data;
+        } catch(e) { return false; }
+    }
+    function hashText(s) {
+        let h=5381;
+        for(let i=0;i<s.length;i++) h=((h<<5)+h+s.charCodeAt(i))|0;
+        return h;
+    }
+    function itemSig(o) {
+        const c=Object.assign({},o);
+        delete c.updatedAt; delete c.activeFileIndex;
+        if(Array.isArray(c.files)) c.files=c.files.map(f=>{ const g=Object.assign({},f); delete g.history; delete g.cursorPos; delete g.scrollPos; return g; });
+        return hashText(JSON.stringify(c));
+    }
+    function getDeleted(lang) {
+        if(!syncDeleted[lang]) {
+            try { syncDeleted[lang]=JSON.parse(localStorage.getItem(`galaxy_deleted_${lang}`)||'{}')||{}; } catch(e) { syncDeleted[lang]={}; }
+        }
+        return syncDeleted[lang];
+    }
+    function setDeleted(lang,map) {
+        syncDeleted[lang]=map||{};
+        try { localStorage.setItem(`galaxy_deleted_${lang}`,JSON.stringify(syncDeleted[lang])); } catch(e) {}
+    }
+    function seedSyncSigs(lang) {
+        const s={};
+        (projects||[]).forEach(p=>{ if(p&&p.id!=null) s['p:'+p.id]=itemSig(p); });
+        (folders||[]).forEach(f=>{ if(f&&f.id!=null) s['f:'+f.id]=itemSig(f); });
+        syncSigs[lang]=s;
+    }
+    function stampChanges(lang) {
+        const now=Date.now();
+        const old=syncSigs[lang]||{};
+        const s={};
+        const del=getDeleted(lang);
+        let delChanged=false;
+        (projects||[]).forEach(p=>{
+            if(!p||p.id==null) return;
+            const k='p:'+p.id,h=itemSig(p);
+            if(old[k]!==h) p.updatedAt=now;
+            s[k]=h;
+        });
+        (folders||[]).forEach(f=>{
+            if(!f||f.id==null) return;
+            const k='f:'+f.id,h=itemSig(f);
+            if(old[k]!==h) f.updatedAt=now;
+            s[k]=h;
+        });
+        Object.keys(old).forEach(k=>{
+            if(s[k]!==undefined) return;
+            const id=k.slice(2);
+            if(k[0]==='p'&&id==='main') return;
+            del[k[0]==='p'?id:'f:'+id]=now; delChanged=true;
+        });
+        syncSigs[lang]=s;
+        if(delChanged) setDeleted(lang,del);
+    }
+    function mergeBuckets(base,inc) {
+        const deleted=Object.assign({},base.deleted||{});
+        Object.keys(inc.deleted||{}).forEach(k=>{ const v=inc.deleted[k]; if(typeof v==='number'&&v>(deleted[k]||0)) deleted[k]=v; });
+        const pick=(baseList,incList,prefix)=>{
+            const bmap={}; (baseList||[]).forEach(x=>{ if(x&&x.id!=null) bmap[x.id]=x; });
+            const out=[],seen=new Set();
+            (incList||[]).forEach(x=>{
+                if(!x||x.id==null||seen.has(x.id)) return;
+                seen.add(x.id);
+                const b=bmap[x.id];
+                out.push(b&&(b.updatedAt||0)>=(x.updatedAt||0)?b:x);
+            });
+            (baseList||[]).forEach(x=>{ if(x&&x.id!=null&&!seen.has(x.id)) { seen.add(x.id); out.push(x); } });
+            return out.filter(x=>{
+                if(prefix===''&&x.id==='main') return true;
+                const t=deleted[prefix+x.id];
+                return !(t&&t>=(x.updatedAt||0));
+            });
+        };
+        const fl=pick(base.folders,inc.folders,'f:');
+        const fids=new Set(fl.map(f=>f.id));
+        const pl=pick(base.projects,inc.projects,'').map(p=>{
+            if(p.folderId&&!fids.has(p.folderId)) { const c=Object.assign({},p); c.folderId=null; return c; }
+            return p;
+        });
+        return {projects:pl,folders:fl,deleted:deleted};
+    }
+    function localBucket(lang) {
+        let p=null,f=[];
+        try { const s=localStorage.getItem(`galaxy_projects_${lang}`); if(s) p=JSON.parse(s); } catch(e) {}
+        try { f=JSON.parse(localStorage.getItem(`galaxy_folders_${lang}`)||'[]'); } catch(e) {}
+        return {projects:p,folders:f,deleted:getDeleted(lang)};
+    }
+    function cachedBucket(lang) {
+        if(lang===currentLang) return {projects:projects,folders:folders,deleted:getDeleted(lang)};
+        if(serverStore.cache[lang]) { try { const b=JSON.parse(serverStore.cache[lang]); b.deleted=getDeleted(lang); return b; } catch(e) {} }
+        return localBucket(lang);
+    }
+    function bucketBody(lang) {
+        if(lang===currentLang) stampChanges(lang);
+        const b=cachedBucket(lang);
+        return JSON.stringify({projects:b.projects||[],folders:b.folders||[],deleted:b.deleted||{}});
+    }
+    function mirrorBucket(lang,b) {
+        serverStore.cache[lang]=JSON.stringify(b);
+        try {
+            localStorage.setItem(`galaxy_projects_${lang}`,JSON.stringify(b.projects||[]));
+            localStorage.setItem(`galaxy_folders_${lang}`,JSON.stringify(b.folders||[]));
+        } catch(e) {}
+        setDeleted(lang,b.deleted||{});
+    }
+    function absorbMerged(lang,merged) {
+        if(lang!==currentLang) { mirrorBucket(lang,merged); return; }
+        const active=projects[activeProjectIndex];
+        const activeId=active?active.id:null;
+        const lmap={}; projects.forEach(p=>{ lmap[p.id]=p; });
+        const next=merged.projects.map(mp=>{
+            const lp=lmap[mp.id];
+            if(lp&&(mp.id===activeId||(lp.updatedAt||0)>=(mp.updatedAt||0))) return lp;
+            return mp;
+        });
+        const nextIds=new Set(next.map(p=>p.id));
+        projects.forEach(lp=>{
+            if(nextIds.has(lp.id)) return;
+            const t=(merged.deleted||{})[lp.id];
+            if(lp.id==='main'||lp.id===activeId||!(t&&t>=(lp.updatedAt||0))) { next.push(lp); nextIds.add(lp.id); }
+        });
+        const fmap={}; folders.forEach(f=>{ fmap[f.id]=f; });
+        const nextF=merged.folders.map(mf=>{ const lf=fmap[mf.id]; return lf&&(lf.updatedAt||0)>=(mf.updatedAt||0)?lf:mf; });
+        const fIds=new Set(nextF.map(f=>f.id));
+        folders.forEach(lf=>{ if(fIds.has(lf.id)) return; const t=(merged.deleted||{})['f:'+lf.id]; if(!(t&&t>=(lf.updatedAt||0))) { nextF.push(lf); fIds.add(lf.id); } });
+        const changed=next.length!==projects.length||next.some((p,i)=>p!==projects[i])||nextF.length!==folders.length||nextF.some((f,i)=>f!==folders[i]);
+        setDeleted(lang,merged.deleted||{});
+        if(changed) {
+            projects=next; folders=nextF;
+            const idx=projects.findIndex(p=>p.id===activeId);
+            activeProjectIndex=idx>=0?idx:0;
+            if(currentFolderId&&!fIds.has(currentFolderId)) currentFolderId=null;
+            seedSyncSigs(lang);
+            renderProjectList();
+            if(idx<0) loadProject(activeProjectIndex);
+        }
+        mirrorBucket(lang,{projects:projects,folders:folders,deleted:getDeleted(lang)});
+    }
+    function queueServerSave(lang,payload) {
+        const body=payload||bucketBody(lang);
+        serverStore.cache[lang]=body;
+        serverStore.pending[lang]=body;
+        clearTimeout(serverStore.timer);
+        serverStore.timer=setTimeout(flushServerSave,250);
+    }
+    function flushServerSave() {
+        clearTimeout(serverStore.timer); serverStore.timer=null;
+        if(!serverStore.ready||serverStore.busy) return;
+        const langs=Object.keys(serverStore.pending);
+        if(!langs.length) return;
+        const lang=langs[0]; const body=serverStore.pending[lang];
+        delete serverStore.pending[lang];
+        serverStore.busy=true;
+        fetch(`/api/data/${lang}`,{method:'POST',headers:{'Content-Type':'application/json'},body:body,cache:'no-store'})
+        .then(r=>r.json().then(j=>{ if(!r.ok||!j.ok) throw new Error(j.error||r.status); return j; }))
+        .then(j=>{
+            serverStore.busy=false; serverStore.offline=false;
+            if(j.bucket&&!serverStore.pending[lang]&&!(lang===currentLang&&projectSavePending)) absorbMerged(lang,j.bucket);
+            if(Object.keys(serverStore.pending).length) flushServerSave();
+            else if(!projectSavePending) setSaveStatus('saved');
+        })
+        .catch(()=>{
+            serverStore.busy=false; serverStore.offline=true;
+            if(!(lang in serverStore.pending)) serverStore.pending[lang]=body;
+            setSaveStatus('local');
+            scheduleServerRetry();
+        });
+    }
+    function scheduleServerRetry() {
+        clearTimeout(serverStore.retry);
+        serverStore.retry=setTimeout(()=>{ if(serverStore.ready) flushServerSave(); else initServerStore(); },8000);
+    }
+    function beaconServerSave() {
+        if(!serverStore.ready||!navigator.sendBeacon) return;
+        Object.keys(serverStore.pending).forEach(lang=>{
+            try { if(navigator.sendBeacon(`/api/data/${lang}`,new Blob([serverStore.pending[lang]],{type:'application/json'}))) delete serverStore.pending[lang]; } catch(e) {}
+        });
+    }
+    function flushProjectSave() {
+        clearTimeout(projectSaveTimer); projectSaveTimer=null;
+        if(!projectSavePending) return true;
+        const job=projectSavePending; projectSavePending=null;
+        const lang=job.key.replace('galaxy_projects_','');
+        const body=lang===currentLang?bucketBody(lang):JSON.stringify({projects:job.data,folders:cachedBucket(lang).folders||[],deleted:getDeleted(lang)});
+        const ok=writeProjectsToStorage(job.key,JSON.stringify(job.data));
+        try { localStorage.setItem(`galaxy_folders_${lang}`,JSON.stringify(lang===currentLang?folders:(cachedBucket(lang).folders||[]))); } catch(e) {}
+        queueServerSave(lang,body);
+        if(serverStore.offline) setSaveStatus(ok?'local':'failed');
+        else setSaveStatus('saving');
+        return ok;
+    }
+    function saveProjectsToStorage() {
+        if(isReorderMode) return;
+        const key=`galaxy_projects_${currentLang}`;
+        if(projectSavePending&&projectSavePending.key!==key) flushProjectSave();
+        projectSavePending={key:key,data:projects};
+        setSaveStatus('saving');
+        if(isChangingLang) { flushProjectSave(); return; }
+        clearTimeout(projectSaveTimer);
+        projectSaveTimer=setTimeout(flushProjectSave,300);
+    }
+    function initServerStore() {
+        clearTimeout(serverStore.retry);
+        fetch('/api/data',{cache:'no-store'}).then(r=>r.json()).then(res=>{
+            if(!res.ok) throw new Error('read');
+            const server=res.exists&&res.data?res.data:{};
+            const uploads={};
+            DATA_LANGS.forEach(l=>{
+                if(l===currentLang) stampChanges(l);
+                const local=cachedBucket(l);
+                const hasLocal=Array.isArray(local.projects)&&local.projects.length>0;
+                const sb=server[l]&&Array.isArray(server[l].projects)?{projects:server[l].projects,folders:server[l].folders||[],deleted:server[l].deleted||{}}:{projects:[],folders:[],deleted:{}};
+                const merged=hasLocal?mergeBuckets(sb,{projects:local.projects,folders:local.folders||[],deleted:local.deleted||{}}):sb;
+                const mergedText=JSON.stringify(merged);
+                if(mergedText!==JSON.stringify(sb)) uploads[l]=mergedText;
+                if(l===currentLang) {
+                    if(!merged.projects.length) return;
+                    const active=projects[activeProjectIndex];
+                    const sameAsMemory=JSON.stringify({projects:projects,folders:folders,deleted:getDeleted(l)})===mergedText;
+                    mirrorBucket(l,merged);
+                    if(!sameAsMemory&&!projectSavePending) {
+                        const idx=active?merged.projects.findIndex(p=>p.id===active.id):-1;
+                        try { localStorage.setItem(`galaxy_active_project_${l}`,String(idx>=0?idx:0)); } catch(e) {}
+                        initProjects(merged);
+                    }
+                } else if(merged.projects.length) mirrorBucket(l,merged);
+            });
+            serverStore.ready=true; serverStore.offline=false;
+            Object.keys(uploads).forEach(l=>{ serverStore.pending[l]=uploads[l]; });
+            if(Object.keys(serverStore.pending).length) flushServerSave();
+            else if(!projectSavePending) setSaveStatus('saved');
+        }).catch(()=>{
+            serverStore.offline=true;
+            setSaveStatus('local');
+            scheduleServerRetry();
+        });
+    }
+    if(typeof socket!=='undefined'&&socket) socket.on('connect',()=>{ if(serverStore.offline) { if(serverStore.ready) flushServerSave(); else initServerStore(); } });
+    window.addEventListener('pagehide',()=>{ flushProjectSave(); beaconServerSave(); });
+    window.addEventListener('beforeunload',()=>{ flushProjectSave(); beaconServerSave(); });
+    document.addEventListener('visibilitychange',function(){
+        if(document.visibilityState==='hidden') { flushProjectSave(); beaconServerSave(); }
+        else if(serverStore.ready) initServerStore();
+    });
+    function saveFoldersToStorage() {
+        if(isReorderMode) return;
+        try { localStorage.setItem(`galaxy_folders_${currentLang}`, JSON.stringify(folders)); } catch(e) {}
+        queueServerSave(currentLang);
+        setSaveStatus(serverStore.offline?'local':'saving');
+    }
+
+    function saveCurrentProject() {
+        if(projects[activeProjectIndex]&&!isReorderMode) {
+            const project=projects[activeProjectIndex];
+            if(project.files&&project.files[project.activeFileIndex]) {
+                project.files[project.activeFileIndex].code=editor.getValue();
+                project.files[project.activeFileIndex].history=editor.getHistory();
+                const cur=editor.getCursor(); const scroll=editor.getScrollInfo();
+                project.files[project.activeFileIndex].cursorPos=cur;
+                project.files[project.activeFileIndex].scrollPos={left:scroll.left, top:scroll.top};
+            }
+            project.desc=problemContentEl.innerHTML;
+            saveProjectsToStorage();
+        }
+    }
+
+    function handleAddClick(e) {
+        if(isRunning||isReorderMode) return;
+        if(e) e.stopPropagation();
+        if(currentFolderId!==null) {
+            requestNewProjectName();
+        } else {
+            closeAllDropdowns();
+            const container = document.getElementById('add-dropdown-container');
+            if (container) container.classList.toggle('open');
+        }
+    }
+
+    function requestNewProjectName() {
+        if(isRunning||isReorderMode) return;
+        
+        if(currentFolderId !== null) {
+            if(getFolderProjectCount(currentFolderId) >= 20) { showModal("Notice", "Folder limit reached (20 projects max)"); return; }
+        } else {
+            if(getUncategorizedCount() >= 40) { showModal("Notice", "Uncategorized limit reached (40 projects max)"); return; }
+        }
+
+        let counter=1;
+        while(projects.some(p=>p.title.toLowerCase()===`program ${counter}`)) { counter++; }
+        const defaultName=`program ${counter}`;
+
+        showInputModal("New Project", "Enter project name:", "e.g. program 1", defaultName, (name)=>{
+            addProject(name||defaultName);
+        });
+    }
+
+    function showFolderModal(title, defaultName, defaultColor, onConfirm) {
+        modalTitle.innerText=title;
+        modalMessage.innerHTML='';
+        const colors=['#facc15','#60a5fa','#f87171','#4ade80','#a78bfa','#fb923c','#9ca3af'];
+        let selectedColor=defaultColor||colors[0];
+
+        const input=document.createElement('input');
+        input.className='modal-input mt-2';
+        input.value=defaultName||'';
+        input.placeholder='Enter folder name';
+        
+        const colorContainer=document.createElement('div');
+        colorContainer.className='flex gap-2 mt-4 justify-center';
+        colors.forEach(c=>{
+            const circle=document.createElement('div');
+            circle.className=`w-6 h-6 rounded-full cursor-pointer border-2 transition-all ${c===selectedColor?'border-white scale-110':'border-transparent'}`;
+            circle.style.backgroundColor=c;
+            circle.onclick=()=>{
+                selectedColor=c;
+                Array.from(colorContainer.children).forEach(child=>{ child.classList.remove('border-white','scale-110'); child.classList.add('border-transparent'); });
+                circle.classList.remove('border-transparent'); circle.classList.add('border-white','scale-110');
+            };
+            colorContainer.appendChild(circle);
+        });
+
+        modalMessage.appendChild(input);
+        modalMessage.appendChild(colorContainer);
+        modalInput.classList.add('hidden');
+        
+        modalFooter.innerHTML='';
+        const cancelBtn=document.createElement('button');
+        cancelBtn.className='modal-btn modal-btn-secondary';
+        cancelBtn.innerText='Cancel';
+        cancelBtn.onclick=closeModal;
+        
+        const confirmBtn=document.createElement('button');
+        confirmBtn.className='modal-btn modal-btn-primary';
+        confirmBtn.innerText='Confirm';
+        confirmBtn.onclick=()=>{
+            const val=input.value.trim();
+            if(val) { closeModal(); onConfirm(val,selectedColor); } else { input.focus(); }
+        };
+        
+        modalFooter.appendChild(cancelBtn);
+        modalFooter.appendChild(confirmBtn);
+        modalOverlay.classList.add('open');
+        setTimeout(()=>input.focus(),100);
+    }
+
+    function requestNewFolder() {
+        if(folders.length >= 10) { showModal("Notice", "Folder limit reached (10 folders max)"); return; }
+        let counter=1;
+        while(folders.some(f=>f.title===`Folder ${counter}`)) { counter++; }
+        showFolderModal("New Folder", `Folder ${counter}`, null, (name, color)=>{
+            folders.push({ id:'folder_'+Date.now(), title:name, color:color });
+            saveFoldersToStorage(); renderProjectList();
+        });
+    }
+
+    function editFolder(fIdx) {
+        const folder=folders[fIdx];
+        showFolderModal("Edit Folder", folder.title, folder.color, (name, color)=>{
+            folder.title=name; folder.color=color;
+            saveFoldersToStorage(); renderProjectList();
+        });
+    }
+
+    function deleteFolder(fIdx) {
+        const folder = folders[fIdx];
+        const folderProjects = projects.filter(p => p.folderId === folder.id);
+
+        if (folderProjects.length === 0) {
+            showConfirm("Delete Folder", `Are you sure you want to delete folder '${folder.title}'?`, () => {
+                folders.splice(fIdx, 1);
+                if (currentFolderId === folder.id) currentFolderId = null;
+                saveFoldersToStorage(); saveProjectsToStorage(); renderProjectList();
+            });
+            return;
+        }
+
+        modalTitle.innerText = "Delete Folder";
+        modalMessage.innerHTML = `Folder '${folder.title}' contains ${folderProjects.length} projects.<br>Do you want to keep the projects or delete them all?`;
+        modalInput.classList.add('hidden');
+        modalFooter.innerHTML = '';
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'modal-btn modal-btn-secondary';
+        cancelBtn.innerText = 'Cancel';
+        cancelBtn.onclick = closeModal;
+
+        const keepProjectsBtn = document.createElement('button');
+        keepProjectsBtn.className = 'modal-btn modal-btn-primary';
+        keepProjectsBtn.innerText = 'Keep Projects';
+        keepProjectsBtn.onclick = function() {
+            if (getUncategorizedCount() + folderProjects.length > 40) {
+                showModal("Error", "Not enough space in uncategorized area (Max 40).\nPlease delete some uncategorized projects first.");
+                return;
+            }
+            closeModal();
+            projects.forEach(p => { if (p.folderId === folder.id) p.folderId = null; });
+            folders.splice(fIdx, 1);
+            if (currentFolderId === folder.id) currentFolderId = null;
+            saveFoldersToStorage(); saveProjectsToStorage(); renderProjectList();
+        };
+
+        const deleteAllBtn = document.createElement('button');
+        deleteAllBtn.className = 'modal-btn modal-btn-danger';
+        deleteAllBtn.innerText = 'Delete All';
+        deleteAllBtn.onclick = function() {
+            closeModal();
+            let isActiveDeleted = folderProjects.some(p => p.id === projects[activeProjectIndex].id);
+            projects = projects.filter(p => p.folderId !== folder.id);
+            folders.splice(fIdx, 1);
+            if (currentFolderId === folder.id) currentFolderId = null;
+            
+            if (isActiveDeleted) {
+                activeProjectIndex = projects.findIndex(p => p.id === 'main');
+                if (activeProjectIndex === -1) activeProjectIndex = 0;
+            } else {
+                const activeId = projects[activeProjectIndex]?.id;
+                if (activeId) {
+                    const newIdx = projects.findIndex(p => p.id === activeId);
+                    activeProjectIndex = newIdx !== -1 ? newIdx : 0;
+                }
+            }
+            
+            saveFoldersToStorage(); saveProjectsToStorage(); renderProjectList(); loadProject(activeProjectIndex);
+        };
+
+        modalFooter.appendChild(cancelBtn);
+        modalFooter.appendChild(keepProjectsBtn);
+        modalFooter.appendChild(deleteAllBtn);
+        modalOverlay.classList.add('open');
+    }
+
+    function addProject(title) {
+        const newProject={
+            id: Date.now().toString(),
+            title: title,
+            files: [{name:langInfo().main, code:(typeof getHelloWorld==='function')?getHelloWorld(currentLang):''}],
+            activeFileIndex: 0, desc: "", testMode: false,
+            folderId: currentFolderId
+        };
+        projects.push(newProject); saveProjectsToStorage();
+        selectProject(projects.length-1, true); renderProjectList(projects.length-1);
+    }
+    
+    function duplicateProject(index, event) {
+        if(isRunning||isReorderMode) return;
+        if(event) event.stopPropagation();
+        
+        const original=projects[index]; 
+        if(original.folderId !== null && original.folderId !== undefined) {
+            if(getFolderProjectCount(original.folderId) >= 20) { showModal("Notice", "Folder limit reached (20 projects max)"); return; }
+        } else {
+            if(getUncategorizedCount() >= 40) { showModal("Notice", "Uncategorized area is full (40 projects max)"); return; }
+        }
+
+        const newProject=JSON.parse(JSON.stringify(original));
+        newProject.id=Date.now().toString(); newProject.title=original.title+" - Copy";
+        projects.splice(index+1, 0, newProject);
+        if(activeProjectIndex>index) activeProjectIndex++;
+        saveProjectsToStorage(); renderProjectList(index+1);
+    }
+
+    function renameProject(index, event) {
+        if(event) event.stopPropagation();
+        if(isReorderMode) return;
+        if(projects[index].id==='main') { showModal("Notice", "The 'main' project cannot be renamed."); return; }
+        showInputModal("Rename", `Enter new name:`, "", projects[index].title, (newName)=>{
+            projects[index].title=newName; saveProjectsToStorage(); renderProjectList();
+            if(index===activeProjectIndex) fillProjectTitle(document.getElementById('current-project-title'),projects[index]);
+        });
+    }
+
+    function deleteProject(index, event) {
+        if(isRunning||isReorderMode) return;
+        if(event) event.stopPropagation();
+        if(projects[index].id==='main') { showModal("Notice", "The 'main' project cannot be deleted."); return; }
+        showConfirm("Delete Project", `Are you sure you want to delete '${projects[index].title}'? This action cannot be undone.`, ()=>{
+            const performDelete=()=>{
+                projects.splice(index,1);
+                if(index===activeProjectIndex) activeProjectIndex=Math.max(0,index-1);
+                else if(index<activeProjectIndex) activeProjectIndex--;
+                saveProjectsToStorage(); renderProjectList(); loadProject(activeProjectIndex);
+            };
+            const itemEl=problemListEl.querySelector(`.problem-item[data-index="${index}"]`);
+            if(itemEl&&enableAnimations) { itemEl.classList.add('is-deleting'); setTimeout(performDelete,350); } 
+            else performDelete();
+        });
+    }
+
+    function selectProject(index, skipRender=false) {
+        if(isRunning) { if(index!==activeProjectIndex&&typeof shakeStopButton==='function') shakeStopButton(); return; }
+        if(isReorderMode) return;
+        if(index===activeProjectIndex) { toggleSideView('desc'); return; }
+        const prevFolderId=(projects[activeProjectIndex]&&projects[activeProjectIndex].folderId)||null;
+        
+        saveCurrentProject();
+        
+        const oldActive = problemListEl.querySelector('.problem-item.active:not(.folder-item)');
+        const newActive = problemListEl.querySelector(`.problem-item[data-index="${index}"]:not(.folder-item)`);
+        
+        if (oldActive && newActive && !skipRender && enableAnimations) {
+            oldActive.classList.remove('active');
+            oldActive.classList.add('dimming-out');
+            
+            setTimeout(() => {
+                activeProjectIndex = index;
+                localStorage.setItem(`galaxy_active_project_${currentLang}`, activeProjectIndex);
+                revealActiveFolder(prevFolderId);
+                
+                newActive.classList.add('active');
+                triggerProjectSwitchAnimation();
+                loadProject(index);
+            }, 200);
+            
+            setTimeout(() => {
+                oldActive.classList.remove('dimming-out');
+            }, 400);
+        } else {
+            activeProjectIndex = index;
+            localStorage.setItem(`galaxy_active_project_${currentLang}`, activeProjectIndex);
+                revealActiveFolder(prevFolderId);
+            triggerProjectSwitchAnimation();
+            loadProject(index);
+            if(!skipRender) updateProjectListActiveState();
+        }
+    }
+    
+    function triggerProjectSwitchAnimation() {
+        if(!enableAnimations) return;
+        const codeWrapper=document.getElementById('code-wrapper'); const problemContent=document.getElementById('problem-content');
+        codeWrapper.classList.remove('animate-tab-switch'); problemContent.classList.remove('animate-quick-fade');
+        void codeWrapper.offsetWidth;
+        codeWrapper.classList.add('animate-tab-switch'); problemContent.classList.add('animate-quick-fade');
+    }
+
+    function loadProject(index) {
+        const project=projects[index];
+        if(!project) return;
+        isChangingProject=true;
+        
+        if(!project.files) {
+            project.files=[{name:langInfo().main, code:project.code||''}]; project.activeFileIndex=0;
+            if(project.defaultCode) project.defaultFiles=[{name:langInfo().main, code:project.defaultCode}];
+        }
+        
+        let activeFile=project.files[project.activeFileIndex];
+        if(!activeFile) { project.activeFileIndex=0; activeFile=project.files[0]; }
+        
+        editor.setValue(activeFile.code||"");
+        if(activeFile.history) editor.setHistory(activeFile.history); else editor.clearHistory();
+        editor.refresh();
+        
+        problemContentEl.innerHTML=project.desc||""; fillProjectTitle(document.getElementById('current-project-title'),project);
+        if(typeof normalizeProblemBold==='function') normalizeProblemBold();
+        if(typeof refreshLastInputBtn==='function') refreshLastInputBtn();
+        
+        if(activeFile.cursorPos) { 
+            editor.setCursor(activeFile.cursorPos); 
+        } else { 
+            editor.setCursor({line:0,ch:0}); 
+        }
+        
+        requestAnimationFrame(function() {
+            editor.refresh();
+            editor.focus();
+        });
+        
+        if(activeFile.scrollPos) { 
+            setTimeout(() => { editor.scrollTo(activeFile.scrollPos.left, activeFile.scrollPos.top); editor.refresh(); }, 60);
+        } else { 
+            setTimeout(() => { editor.scrollTo(0, 0); editor.refresh(); }, 60);
+        }
+        
+        if(typeof updateProblemSettingsUI==='function') updateProblemSettingsUI(); 
+        if(typeof updateProblemContentPlaceholder==='function') updateProblemContentPlaceholder(); 
+        renderEditorTabs();
+        isChangingProject=false;
+    }
+
+    function moveToFolderPrompt(pIdx) {
+        let optionsHtml='';
+        folders.forEach(f=>{
+            optionsHtml+=`<button class="w-full text-left px-3 py-2 hover:bg-[#3c3c3c] rounded flex items-center gap-2 mb-1 transition-colors" onclick="executeMoveToFolder(${pIdx}, '${f.id}')">
+                <svg class="w-4 h-4 flex-shrink-0" fill="${f.color||'#facc15'}" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z"></path></svg>
+                <span class="truncate text-white text-sm">${f.title}</span>
+            </button>`;
+        });
+        
+        modalTitle.innerText="Select Target Folder";
+        modalMessage.innerHTML=`<div class="max-h-48 overflow-y-auto pr-1">${optionsHtml}</div>`;
+        modalInput.classList.add('hidden');
+        modalFooter.innerHTML='';
+        
+        const cancelBtn=document.createElement('button');
+        cancelBtn.className='modal-btn modal-btn-secondary';
+        cancelBtn.innerText='Cancel';
+        cancelBtn.onclick=closeModal;
+        modalFooter.appendChild(cancelBtn);
+        modalOverlay.classList.add('open');
+    }
+
+    window.executeMoveToFolder = function(pIdx, folderId) {
+        if(getFolderProjectCount(folderId) >= 20) { showModal("Notice", "Target folder is full (20 projects max)"); return; }
+        closeModal(); projects[pIdx].folderId=folderId;
+        saveProjectsToStorage(); renderProjectList();
+    };
+
+    function removeFromFolder(pIdx) {
+        if(getUncategorizedCount() >= 40) { showModal("Notice", "Uncategorized area is full (40 projects max)"); return; }
+        projects[pIdx].folderId=null;
+        saveProjectsToStorage(); renderProjectList();
+    }
+
+    function enterReorderMode() {
+        if(isRunning) return;
+        isReorderMode=true; let activeId=projects[activeProjectIndex].id;
+        reorderBackup=JSON.parse(JSON.stringify(projects));
+        reorderFolderBackup=JSON.parse(JSON.stringify(folders));
+        if(currentSideView==='desc') toggleSideView('list');
+        
+        document.getElementById('side-panel-toggle-container').style.pointerEvents='none'; document.getElementById('side-panel-toggle-container').style.opacity='0.5';
+        editor.setOption('readOnly',true);
+        
+        const btn=document.querySelector('.settings-btn'); const menu=document.querySelector('#settings-dropdown .dropdown-menu');
+        if(!originalSettingsHTML.btn) { originalSettingsHTML.btn=btn.innerHTML; originalSettingsHTML.menu=menu.innerHTML; }
+        
+        btn.innerHTML=`<svg class="w-4 h-4 text-[#3794ff]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4v16"/><path d="m4 8 4-4 4 4"/><path d="M16 20V4"/><path d="m20 16-4 4-4-4"/></svg><span class="w-full text-center text-[#3794ff] font-bold tracking-wide">Reorder</span>`;
+        btn.classList.add('!border-[#007acc]','!bg-[#007acc]/20');
+        
+        menu.innerHTML=`
+            <div class="dropdown-label">Apply Changes</div>
+            <div class="dropdown-item !py-1.5 flex items-center justify-start gap-3 hover:!bg-[#2ea043] hover:!text-white group" onclick="saveReorder()">
+                <svg class="w-4 h-4 text-[#2ea043] group-hover:text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg><span class="text-xs font-bold text-gray-300 group-hover:text-white">Save Order</span>
+            </div>
+            <div class="dropdown-item !py-1.5 flex items-center justify-start gap-3 hover:!bg-red-600 hover:!text-white group mt-1" onclick="cancelReorder()">
+                <svg class="w-4 h-4 text-[#e04f5f] group-hover:text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg><span class="text-xs font-bold text-gray-300 group-hover:text-white">Cancel</span>
+            </div>
+        `;
+        closeAllDropdowns(); renderProjectList(); renderEditorTabs();
+    }
+
+    function exitReorderMode(save) {
+        if(save) {
+            saveProjectsToStorage(); saveFoldersToStorage();
+        } else {
+            const activeId=projects[activeProjectIndex].id;
+            projects=JSON.parse(JSON.stringify(reorderBackup));
+            folders=JSON.parse(JSON.stringify(reorderFolderBackup));
+            activeProjectIndex=projects.findIndex(p=>p.id===activeId);
+        }
+        isReorderMode=false;
+        document.getElementById('side-panel-toggle-container').style.pointerEvents=''; document.getElementById('side-panel-toggle-container').style.opacity='';
+        editor.setOption('readOnly',false);
+        
+        const btn=document.querySelector('.settings-btn'); const menu=document.querySelector('#settings-dropdown .dropdown-menu');
+        btn.innerHTML=originalSettingsHTML.btn; btn.classList.remove('!border-[#007acc]','!bg-[#007acc]/20'); menu.innerHTML=originalSettingsHTML.menu;
+        
+        if(typeof updateSettingsDropdownState==='function') updateSettingsDropdownState(); 
+        closeAllDropdowns(); renderProjectList(); renderEditorTabs();
+    }
+
+    function saveReorder() { exitReorderMode(true); }
+    function cancelReorder() { exitReorderMode(false); }
+
+    var sortState=null;
+
+    function reorderHandleHTML() {
+        return '<div class="reorder-handle" title="Drag to reorder"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg></div>';
+    }
+
+    function getSortScroller(el,axis) {
+        let p=el.parentElement;
+        while(p&&p!==document.body) {
+            const cs=getComputedStyle(p);
+            const ov=axis==='x'?cs.overflowX:cs.overflowY;
+            if(ov==='auto'||ov==='scroll') return p;
+            p=p.parentElement;
+        }
+        return null;
+    }
+
+    function suppressNextClick() {
+        const block=function(ev) { ev.stopPropagation(); ev.preventDefault(); };
+        window.addEventListener('click',block,true);
+        setTimeout(function(){ window.removeEventListener('click',block,true); },80);
+    }
+
+    function attachSortable(el,cfg) {
+        el.classList.add('sortable-item');
+        el.addEventListener('contextmenu',function(e){ if(isReorderMode) e.preventDefault(); });
+        el.addEventListener('pointerdown',function(e) {
+            if(!isReorderMode||sortState) return;
+            if(e.pointerType==='mouse'&&e.button!==0) return;
+            if(e.target.closest('.dropdown-container')) return;
+            const viaHandle=!!e.target.closest('.reorder-handle');
+            if(e.pointerType!=='mouse'&&!cfg.direct&&!viaHandle) return;
+            sortPointerDown(e,el,cfg);
+        });
+    }
+
+    function sortPointerDown(e,el,cfg) {
+        const st={
+            el:el,cfg:cfg,axis:cfg.axis,pid:e.pointerId,
+            startX:e.clientX,startY:e.clientY,pointerX:e.clientX,pointerY:e.clientY,
+            active:false,ending:false,tr:0,grab:0,raf:0,
+            units:null,unit:null,index:0,origKeys:null,
+            scroller:getSortScroller(el,cfg.axis),prevScroll:''
+        };
+        st.onMove=function(ev) {
+            if(ev.pointerId!==st.pid) return;
+            st.pointerX=ev.clientX; st.pointerY=ev.clientY;
+            if(!st.active&&Math.hypot(ev.clientX-st.startX,ev.clientY-st.startY)>=4) sortActivate(st);
+        };
+        st.onEnd=function(ev) {
+            if(ev.pointerId!==st.pid) return;
+            sortFinish(st,ev.type==='pointercancel');
+        };
+        window.addEventListener('pointermove',st.onMove);
+        window.addEventListener('pointerup',st.onEnd);
+        window.addEventListener('pointercancel',st.onEnd);
+        sortState=st;
+    }
+
+    function sortActivate(st) {
+        const el=st.el;
+        st.units=st.cfg.units();
+        st.unit=st.units.find(function(u){ return u.els[0]===el; });
+        if(!st.unit) { sortFinish(st,true); return; }
+        st.active=true;
+        st.origKeys=st.units.map(function(u){ return u.key; });
+        st.index=st.units.indexOf(st.unit);
+        const y=st.axis==='y';
+        const rect=el.getBoundingClientRect();
+        st.grab=y?st.startY-rect.top:st.startX-rect.left;
+        st.tr=0;
+        el.classList.add('sort-dragging');
+        document.body.classList.add('sorting-body');
+        try { el.setPointerCapture(st.pid); } catch(_) {}
+        if(st.scroller) { st.prevScroll=st.scroller.style.scrollBehavior; st.scroller.style.scrollBehavior='auto'; }
+        if(st.unit.els.length>1) {
+            const w=st.unit.els[st.unit.els.length-1];
+            if(w.classList.contains('open')) {
+                w.classList.remove('open');
+                const inner=w.querySelector('.folder-content-inner');
+                if(inner) inner.style.overflow='hidden';
+            }
+        }
+        try { if(navigator.vibrate) navigator.vibrate(10); } catch(_) {}
+        st.raf=requestAnimationFrame(function(){ sortTick(st); });
+    }
+
+    function sortTick(st) {
+        if(sortState!==st||!st.active||st.ending) return;
+        const sc=st.scroller;
+        if(sc) {
+            const y=st.axis==='y';
+            const r=sc.getBoundingClientRect();
+            const a=y?r.top:r.left; const b=y?r.bottom:r.right;
+            const p=y?st.pointerY:st.pointerX;
+            const edge=Math.min(56,(b-a)/4);
+            let v=0;
+            if(p<a+edge) v=-Math.ceil(Math.min(1.6,(a+edge-p)/edge)*16);
+            else if(p>b-edge) v=Math.ceil(Math.min(1.6,(p-(b-edge))/edge)*16);
+            if(v) { if(y) sc.scrollTop+=v; else sc.scrollLeft+=v; }
+        }
+        sortUpdate(st);
+        st.raf=requestAnimationFrame(function(){ sortTick(st); });
+    }
+
+    function sortPlace(st) {
+        const el=st.el; const y=st.axis==='y';
+        const rect=el.getBoundingClientRect();
+        const size=y?el.offsetHeight:el.offsetWidth;
+        const layoutPos=(y?rect.top:rect.left)-st.tr;
+        let desired=(y?st.pointerY:st.pointerX)-st.grab;
+        if(st.scroller) {
+            const lim=st.scroller.getBoundingClientRect();
+            const lo=y?lim.top:lim.left; const hi=(y?lim.bottom:lim.right)-size;
+            if(hi>lo) desired=Math.max(lo,Math.min(hi,desired));
+        }
+        st.tr=desired-layoutPos;
+        el.style.transform=y?'translate3d(0,'+st.tr+'px,0)':'translate3d('+st.tr+'px,0,0)';
+    }
+
+    function sortUpdate(st) {
+        sortPlace(st);
+        const el=st.el; const y=st.axis==='y'; const units=st.units;
+        const size=y?el.offsetHeight:el.offsetWidth;
+        const center=(y?el.offsetTop:el.offsetLeft)+st.tr+size/2;
+        let j=0;
+        for(let k=0;k<units.length;k++) {
+            const u=units[k];
+            if(u===st.unit) continue;
+            const first=u.els[0]; const last=u.els[u.els.length-1];
+            const s=y?first.offsetTop:first.offsetLeft;
+            const e=y?last.offsetTop+last.offsetHeight:last.offsetLeft+last.offsetWidth;
+            if((s+e)/2<center) j++;
+        }
+        if(j!==st.index) { sortReorder(st,j); sortPlace(st); }
+    }
+
+    function sortReorder(st,j) {
+        const units=st.units; const i=st.index; const unit=st.unit;
+        const head=unit.els[0]; const tail=unit.els[unit.els.length-1];
+        const parent=head.parentNode;
+        let flipEls=[]; let first=null;
+        if(enableAnimations) {
+            units.forEach(function(u){ if(u!==unit) u.els.forEach(function(x){ flipEls.push(x); }); });
+            first=flipEls.map(function(x){ return x.getBoundingClientRect(); });
+            flipEls.forEach(function(x){ x.style.transition='none'; x.style.transform=''; });
+        }
+        if(j>i) {
+            for(let k=i+1;k<=j;k++) units[k].els.forEach(function(x){ parent.insertBefore(x,head); });
+        } else {
+            const ref=tail.nextSibling;
+            for(let k=j;k<i;k++) units[k].els.forEach(function(x){ parent.insertBefore(x,ref); });
+        }
+        units.splice(i,1); units.splice(j,0,unit); st.index=j;
+        if(enableAnimations) {
+            const after=flipEls.map(function(x){ return x.getBoundingClientRect(); });
+            flipEls.forEach(function(x,k) {
+                const dx=first[k].left-after[k].left; const dy=first[k].top-after[k].top;
+                if(dx||dy) x.style.transform='translate3d('+dx+'px,'+dy+'px,0)';
+            });
+            void parent.offsetWidth;
+            flipEls.forEach(function(x) {
+                if(x.style.transform) { x.style.transition='transform 0.22s cubic-bezier(0.2,0.8,0.2,1)'; x.style.transform=''; }
+                else x.style.transition='';
+            });
+        }
+    }
+
+    function sortFinish(st,cancelled) {
+        window.removeEventListener('pointermove',st.onMove);
+        window.removeEventListener('pointerup',st.onEnd);
+        window.removeEventListener('pointercancel',st.onEnd);
+        if(!st.active) { if(sortState===st) sortState=null; return; }
+        st.ending=true;
+        cancelAnimationFrame(st.raf);
+        suppressNextClick();
+        document.body.classList.remove('sorting-body');
+        if(st.scroller) st.scroller.style.scrollBehavior=st.prevScroll;
+        try { st.el.releasePointerCapture(st.pid); } catch(_) {}
+        const keys=st.units.map(function(u){ return u.key; });
+        const changed=!cancelled&&keys.some(function(k,i){ return k!==st.origKeys[i]; });
+        const done=function() {
+            st.units.forEach(function(u){ u.els.forEach(function(x){ x.style.transition=''; x.style.transform=''; }); });
+            st.el.classList.remove('sort-dragging','sort-settling');
+            sortState=null;
+            if(changed) st.cfg.commit(keys); else st.cfg.rerender();
+        };
+        if(enableAnimations) {
+            st.el.classList.remove('sort-dragging');
+            st.el.classList.add('sort-settling');
+            st.el.style.transform='';
+            setTimeout(done,230);
+        } else { done(); }
+    }
+
+    function sortIsProject(c) {
+        return c.classList.contains('problem-item')&&c.dataset.type==='project'&&!c.classList.contains('is-main');
+    }
+
+    function attachProjectSortable(item) {
+        attachSortable(item,{
+            axis:'y',
+            units:function() {
+                return Array.from(item.parentElement.children).filter(sortIsProject).map(function(c){ return {els:[c],key:projects[parseInt(c.dataset.index)].id}; });
+            },
+            commit:commitProjectOrder,
+            rerender:function(){ renderProjectList(); }
+        });
+    }
+
+    function attachFolderSortable(item) {
+        attachSortable(item,{
+            axis:'y',
+            units:function() {
+                return Array.from(problemListEl.children).filter(function(c){ return c.classList.contains('folder-item'); }).map(function(c){ return {els:[c,c.nextElementSibling],key:parseInt(c.dataset.folderIndex)}; });
+            },
+            commit:commitFolderOrder,
+            rerender:function(){ renderProjectList(); }
+        });
+    }
+
+    function attachTabSortable(tab) {
+        attachSortable(tab,{
+            axis:'x',direct:true,
+            units:function() {
+                return Array.from(tab.parentElement.querySelectorAll(':scope > .editor-tab')).map(function(t){ return {els:[t],key:parseInt(t.dataset.index)}; });
+            },
+            commit:commitTabOrder,
+            rerender:function(){ renderEditorTabs(); }
+        });
+    }
+
+    function commitProjectOrder(ids) {
+        const activeId=projects[activeProjectIndex].id;
+        const set=new Set(ids);
+        const slots=[];
+        projects.forEach(function(p,i){ if(set.has(p.id)) slots.push(i); });
+        const map=new Map(projects.map(function(p){ return [p.id,p]; }));
+        ids.forEach(function(id,k){ projects[slots[k]]=map.get(id); });
+        activeProjectIndex=projects.findIndex(function(p){ return p.id===activeId; });
+        renderProjectList();
+    }
+
+    function commitFolderOrder(idxs) {
+        folders=idxs.map(function(i){ return folders[i]; });
+        renderProjectList();
+    }
+
+    function commitTabOrder(idxs) {
+        const project=projects[activeProjectIndex];
+        const activeName=project.files[project.activeFileIndex].name;
+        project.files=idxs.map(function(i){ return project.files[i]; });
+        project.activeFileIndex=project.files.findIndex(function(f){ return f.name===activeName; });
+        renderEditorTabs();
+    }
+
+    function isFolderLocked(folderId) {
+        const p=projects[activeProjectIndex];
+        return !!(p&&p.folderId&&p.folderId===folderId);
+    }
+
+    function applyFolderOpenState(folder) {
+        const shouldOpen=currentFolderId===folder.id||isFolderLocked(folder.id);
+        const wrapper=document.getElementById(`folder-content-${folder.id}`);
+        const header=document.getElementById(`folder-header-${folder.id}`);
+        if(!wrapper||!header) return;
+        const isOpen=wrapper.classList.contains('open');
+        const inner=wrapper.querySelector('.folder-content-inner');
+        const span=header.querySelector('.folder-title-text');
+        if(shouldOpen&&!isOpen) {
+            wrapper.classList.add('open');
+            setTimeout(()=>{ if(inner&&wrapper.classList.contains('open')) inner.style.overflow='visible'; },350);
+            header.classList.add('bg-[#2d2d2d]','border-[#454545]','active-folder');
+            if(span) span.classList.add('text-white','font-bold');
+        } else if(!shouldOpen&&isOpen) {
+            if(inner) inner.style.overflow='hidden';
+            wrapper.classList.remove('open');
+            header.classList.remove('bg-[#2d2d2d]','border-[#454545]','active-folder');
+            if(span) span.classList.remove('text-white','font-bold');
+        }
+    }
+
+    function syncFolderStates() {
+        folders.forEach(applyFolderOpenState);
+    }
+
+    function revealActiveFolder(prevFolderId) {
+        const p=projects[activeProjectIndex];
+        if(p&&p.folderId) currentFolderId=p.folderId;
+        else if(prevFolderId&&currentFolderId===prevFolderId) currentFolderId=null;
+        syncFolderStates();
+    }
+
+    function toggleFolder(folderId) {
+        const header=document.getElementById(`folder-header-${folderId}`);
+        if(isFolderLocked(folderId)) {
+            if(currentFolderId!==folderId) { currentFolderId=folderId; syncFolderStates(); }
+            else if(header) {
+                header.classList.remove('folder-locked'); void header.offsetWidth; header.classList.add('folder-locked');
+                setTimeout(()=>header.classList.remove('folder-locked'),450);
+            }
+            return;
+        }
+        const willOpen=currentFolderId!==folderId;
+        currentFolderId=willOpen?folderId:null;
+        syncFolderStates();
+        if(willOpen&&header) setTimeout(()=>header.scrollIntoView({behavior:'smooth',block:'nearest'}),350);
+    }
+
+    function isExampleProject(proj) {
+        return !!(proj&&(proj.example||(proj.files&&proj.files.some(f=>f.example))));
+    }
+    function fillProjectTitle(el, proj) {
+        if(!el) return;
+        const ex=isExampleProject(proj);
+        el.classList.toggle('has-ex',ex);
+        if(!ex) { el.innerText=proj.title; el.removeAttribute('title'); return; }
+        el.innerHTML='';
+        const text=document.createElement('span'); text.className='pt-text'; text.innerText=proj.title;
+        const badge=document.createElement('span'); badge.className='ex-badge'; badge.innerText='ex'; badge.title='Example Project';
+        el.appendChild(text); el.appendChild(badge);
+        el.title=proj.title;
+    }
+
+    function createProjectItemElement(proj, originalIndex, insertedIdx, inFolder) {
+        const item=document.createElement('div');
+        const isMain=proj.id==='main';
+        item.className=`problem-item ${originalIndex===activeProjectIndex?'active':''} ${isMain?'is-main':''} ${inFolder?'folder-child-item':''}`;
+        item.dataset.type='project'; item.dataset.index=originalIndex;
+        
+        if(isReorderMode) {
+            if(!isMain) item.style.cursor='grab';
+        } else {
+            item.onclick=(e)=>{ if(!e.target.closest('.problem-item-actions')) selectProject(originalIndex); };
+        }
+        
+        if(isReorderMode&&!isMain) attachProjectSortable(item);
+        
+        if (inFolder) {
+            const treeLine = document.createElement('div');
+            treeLine.className = 'folder-tree-line';
+            item.appendChild(treeLine);
+        }
+        
+        const title=document.createElement('div'); title.className='problem-item-title'; fillProjectTitle(title,proj);
+        const actions=document.createElement('div'); actions.className='problem-item-actions';
+        
+        if(isReorderMode&&!isMain) {
+            actions.innerHTML=reorderHandleHTML();
+            actions.style.display='flex';
+        } else {
+            if(isMain) {
+                const pinIcon=document.createElement('div'); pinIcon.className='problem-action-btn pin';
+                pinIcon.innerHTML=`<svg xmlns="http://www.w3.org/2000/svg" class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V6a4 4 0 0 0-8 0v6l-2 2v2h5v6h2v-6h5v-2l-2-2z"/></svg>`;
+                pinIcon.title="Pinned Project"; actions.appendChild(pinIcon);
+            } else {
+                const moreMenuContainer=document.createElement('div'); moreMenuContainer.className='dropdown-container ml-1'; moreMenuContainer.id=`problem-dropdown-${proj.id}`;
+                const moreBtn=document.createElement('div'); moreBtn.className='problem-action-btn flex items-center justify-center'; moreBtn.title="Options";
+                moreBtn.innerHTML=`<svg class="w-[18px] h-[18px]" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg>`;
+                moreBtn.onclick=(e)=>{ e.stopPropagation(); toggleDropdown(`problem-dropdown-${proj.id}`); };
+                
+                const menu=document.createElement('div'); menu.className='dropdown-menu shadow-lg z-[999]'; menu.style.cssText='right: 0; left: auto; min-width: 155px; transform-origin: top right; padding: 4px 2px;';
+                
+                const renameBtn=document.createElement('div'); renameBtn.className='dropdown-item !py-1.5 flex items-center justify-start gap-3';
+                renameBtn.innerHTML=`<svg class="w-[16px] h-[16px] text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg><span class="text-xs">Rename</span>`;
+                renameBtn.onclick=(e)=>renameProject(originalIndex,e); renameBtn.dataset.icon='edit';
+
+                const dupBtn=document.createElement('div'); dupBtn.className='dropdown-item !py-1.5 flex items-center justify-start gap-3';
+                dupBtn.innerHTML=`<svg class="w-[16px] h-[16px] text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" /></svg><span class="text-xs">Duplicate</span>`;
+                dupBtn.onclick=(e)=>duplicateProject(originalIndex,e); dupBtn.dataset.icon='copy';
+
+                if(!inFolder) {
+                    const moveToFolderBtn=document.createElement('div'); moveToFolderBtn.dataset.icon='folder';
+                    moveToFolderBtn.className=`dropdown-item !py-1.5 flex items-center justify-start gap-3 ${folders.length===0?'disabled':''}`;
+                    moveToFolderBtn.innerHTML=`<svg class="w-[16px] h-[16px] text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" /></svg><span class="text-xs">Move to Folder</span>`;
+                    if(folders.length>0) moveToFolderBtn.onclick=(e)=>{ e.stopPropagation(); moveToFolderPrompt(originalIndex); };
+                    menu.appendChild(moveToFolderBtn);
+                } else {
+                    const removeFromFolderBtn=document.createElement('div'); removeFromFolderBtn.dataset.icon='back';
+                    removeFromFolderBtn.className='dropdown-item !py-1.5 flex items-center justify-start gap-3';
+                    removeFromFolderBtn.innerHTML=`<svg class="w-[16px] h-[16px] text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg><span class="text-xs">Remove from Folder</span>`;
+                    removeFromFolderBtn.onclick=(e)=>{ e.stopPropagation(); removeFromFolder(originalIndex); };
+                    menu.appendChild(removeFromFolderBtn);
+                }
+                
+                const delBtn=document.createElement('div'); delBtn.className='dropdown-item !py-1.5 flex items-center justify-start gap-3 hover:!bg-red-600 hover:!text-white group mt-1 border-t border-[#454545] pt-1';
+                delBtn.innerHTML=`<svg class="w-[16px] h-[16px] text-gray-400 group-hover:text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg><span class="text-xs text-[#e04f5f] group-hover:text-white">Delete</span>`;
+                delBtn.onclick=(e)=>deleteProject(originalIndex,e); delBtn.dataset.icon='trash';
+                
+                menu.appendChild(renameBtn); menu.appendChild(dupBtn); menu.appendChild(delBtn);
+                if(isExampleProject(proj)) {
+                    const docBtn=document.createElement('div'); docBtn.className='dropdown-item !py-1.5 flex items-center justify-start gap-3 mb-1 border-b border-[#454545] pb-1'; docBtn.dataset.icon='book';
+                    docBtn.innerHTML=`<svg class="w-[16px] h-[16px] text-[#9cdcfe]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21a2 2 0 0 1 2-2h13"/><path d="M9 7h6M9 11h4"/></svg><span class="text-xs">Open Syntax Doc</span>`;
+                    docBtn.onclick=(e)=>{ e.stopPropagation(); closeAllDropdowns(); if(typeof openSyntaxEntry==='function') openSyntaxEntry(proj.exampleId||proj.title); };
+                    menu.insertBefore(docBtn,menu.firstChild);
+                }
+                moreMenuContainer.appendChild(moreBtn); moreMenuContainer.appendChild(menu); actions.appendChild(moreMenuContainer);
+            }
+        }
+        
+        if(originalIndex===insertedIdx&&enableAnimations) {
+            item.classList.add('is-inserting');
+            requestAnimationFrame(()=>{ requestAnimationFrame(()=>{ item.classList.remove('is-inserting'); }); });
+        }
+        item.appendChild(title); item.appendChild(actions); 
+        return item;
+    }
+
+    function renderProjectList(insertedIdx=-1) {
+        problemListEl.innerHTML='';
+        
+        folders.forEach((folder, fIdx)=>{
+            const isOpen = currentFolderId === folder.id || isFolderLocked(folder.id);
+            
+            const item=document.createElement('div');
+            item.id = `folder-header-${folder.id}`;
+            item.className=`problem-item folder-item ${isOpen ? 'bg-[#2d2d2d] border-[#454545] active-folder' : ''}`;
+            item.dataset.type='folder'; item.dataset.folderIndex=fIdx;
+            
+            item.onclick=(e)=>{ if(!e.target.closest('.problem-item-actions')) toggleFolder(folder.id); };
+            
+            if(isReorderMode) attachFolderSortable(item);
+            
+            const title=document.createElement('div'); title.className='problem-item-title flex items-center gap-2';
+            const folderColorValue = folder.color || '#facc15';
+            const folderIconHTML = `
+                <div class="relative w-5 h-5 flex-shrink-0 mr-1 flex items-center justify-center pointer-events-none select-none">
+                    <svg class="absolute inset-0 w-full h-full drop-shadow-[0_2px_4px_rgba(0,0,0,0.3)]" viewBox="0 0 24 24" fill="url(#grad-${folder.id})">
+                        <defs>
+                            <linearGradient id="grad-${folder.id}" x1="0%" y1="0%" x2="100%" y2="100%">
+                                <stop offset="0%" stop-color="${folderColorValue}" />
+                                <stop offset="100%" stop-color="${adjustColorBrightness(folderColorValue, -25)}" />
+                            </linearGradient>
+                        </defs>
+                        <path d="M4 4h4l2 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/>
+                    </svg>
+                    <div class="absolute bottom-[2px] left-0.5 right-0.5 h-[10px] rounded-[3px] border border-white/20 backdrop-blur-[2px] bg-white/25 shadow-[0_1.5px_4px_rgba(0,0,0,0.25)]"></div>
+                </div>
+            `;
+            title.innerHTML=`${folderIconHTML}<span class="folder-title-text ${isOpen ? 'text-white font-bold' : ''}">${folder.title}</span>`;
+            
+            const actions=document.createElement('div'); actions.className='problem-item-actions';
+            if(isReorderMode) {
+                actions.innerHTML=reorderHandleHTML();
+                actions.style.display='flex';
+            } else {
+                const moreMenuContainer=document.createElement('div'); moreMenuContainer.className='dropdown-container ml-1'; moreMenuContainer.id=`folder-dropdown-${folder.id}`;
+                const moreBtn=document.createElement('div'); moreBtn.className='problem-action-btn flex items-center justify-center'; moreBtn.title="Options";
+                moreBtn.innerHTML=`<svg class="w-[18px] h-[18px]" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg>`;
+                moreBtn.onclick=(e)=>{ e.stopPropagation(); toggleDropdown(`folder-dropdown-${folder.id}`); };
+                
+                const menu=document.createElement('div'); menu.className='dropdown-menu shadow-lg z-[999]'; menu.style.cssText='right: 0; left: auto; min-width: 130px; transform-origin: top right; padding: 4px 2px;';
+                
+                const editBtn=document.createElement('div'); editBtn.className='dropdown-item !py-1.5 flex items-center justify-start gap-3';
+                editBtn.innerHTML=`<svg class="w-[16px] h-[16px] text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg><span class="text-xs">Edit Folder</span>`;
+                editBtn.onclick=(e)=>{ e.stopPropagation(); editFolder(fIdx); }; editBtn.dataset.icon='edit';
+                
+                const delBtn=document.createElement('div'); delBtn.className='dropdown-item !py-1.5 flex items-center justify-start gap-3 hover:!bg-red-600 hover:!text-white group mt-1 border-t border-[#454545] pt-1';
+                delBtn.innerHTML=`<svg class="w-[16px] h-[16px] text-gray-400 group-hover:text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg><span class="text-xs text-[#e04f5f] group-hover:text-white">Delete Folder</span>`;
+                delBtn.onclick=(e)=>{ e.stopPropagation(); deleteFolder(fIdx); }; delBtn.dataset.icon='trash';
+                
+                menu.appendChild(editBtn); menu.appendChild(delBtn);
+                moreMenuContainer.appendChild(moreBtn); moreMenuContainer.appendChild(menu); actions.appendChild(moreMenuContainer);
+            }
+            item.appendChild(title); item.appendChild(actions); problemListEl.appendChild(item);
+
+            const contentWrapper = document.createElement('div');
+            contentWrapper.id = `folder-content-${folder.id}`;
+            contentWrapper.className = `folder-content-wrapper ${isOpen ? 'open' : ''}`;
+            const contentInner = document.createElement('div');
+            contentInner.className = 'folder-content-inner';
+            if (isOpen) contentInner.style.overflow = 'visible';
+            
+            const folderProjects = projects.map((p, i) => ({...p, originalIndex: i})).filter(p => p.folderId === folder.id);
+            
+            if (folderProjects.length === 0) {
+                const emptyMsg = document.createElement('div');
+                emptyMsg.className = 'text-xs text-gray-400 italic py-1 pl-[42px] pointer-events-none select-none';
+                emptyMsg.innerText = 'Empty folder';
+                contentInner.appendChild(emptyMsg);
+            } else {
+                folderProjects.forEach(p => {
+                    const pItem = createProjectItemElement(p, p.originalIndex, insertedIdx, true);
+                    contentInner.appendChild(pItem);
+                });
+            }
+            
+            contentWrapper.appendChild(contentInner);
+            problemListEl.appendChild(contentWrapper);
+        });
+
+        if(folders.length>0 && projects.some(p=>!p.folderId)) {
+            const divider=document.createElement('div'); divider.className='my-2 border-b border-[#3c3c3c] mx-3';
+            problemListEl.appendChild(divider);
+        }
+
+        projects.forEach((proj, idx)=>{
+            if(proj.folderId) return;
+            const pItem = createProjectItemElement(proj, idx, insertedIdx, false);
+            problemListEl.appendChild(pItem);
+        });
+    }
+
+    function downloadCode() {
+        if(isRunning||isReorderMode) return;
+        const project=projects[activeProjectIndex];
+        const activeFile=project.files[project.activeFileIndex];
+        const code=editor.getValue(); 
+        
+        let defaultFilename=currentLang==='java'?activeFile.name:project.title.replace(/\s+/g,'_')+"_"+activeFile.name;
+        
+        showInputModal("Download Code", "Enter file name:", defaultFilename, defaultFilename, (filename)=>{
+            if(filename.trim()==="") filename=defaultFilename;
+            if(!filename.includes('.')) {
+                filename+=langInfo().ext;
+            }
+            const blob=new Blob([code], {type:"text/plain;charset=utf-8"}); 
+            const url=URL.createObjectURL(blob);
+            const a=document.createElement("a"); 
+            a.href=url; a.download=filename; 
+            document.body.appendChild(a); a.click(); document.body.removeChild(a); 
+            URL.revokeObjectURL(url);
+            
+            const dropdown=document.getElementById('settings-dropdown');
+            if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger')?.classList.remove('active'); }
+        });
+    }
+
+    function downloadProblem() {
+        if(isRunning||isReorderMode) return;
+        const project=projects[activeProjectIndex];
+        const content=problemContentEl.innerText||"";
+        let defaultFilename=project.title.replace(/\s+/g,'_')+"-題目.txt";
+        
+        showInputModal("Download Problem", "Enter file name:", defaultFilename, defaultFilename, (filename)=>{
+            if(filename.trim()==="") filename=defaultFilename;
+            if(!filename.endsWith('.txt')) {
+                if(filename.includes('.')) filename=filename.substring(0,filename.lastIndexOf('.'))+'.txt';
+                else filename+='.txt';
+            }
+            const blob=new Blob([content], {type:"text/plain;charset=utf-8"}); 
+            const url=URL.createObjectURL(blob);
+            const a=document.createElement("a"); 
+            a.href=url; a.download=filename; 
+            document.body.appendChild(a); a.click(); document.body.removeChild(a); 
+            URL.revokeObjectURL(url);
+            
+            const dropdown=document.getElementById('settings-dropdown');
+            if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger')?.classList.remove('active'); }
+        });
+    }
+</script>

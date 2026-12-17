@@ -1,0 +1,774 @@
+<script>
+    function getHelloWorld(lang) {
+        if(lang==='cpp') return '#include <iostream>\nusing namespace std;\nint main(){\n    cout<<"Hello World"<<endl;\n    return 0;\n}';
+        if(lang==='java') return 'public class Main{\n    public static void main(String[] args){\n        System.out.println("Hello World");\n    }\n}';
+        else return 'print("Hello Galaxy Python!")\nname=input("Please enter your name:")\nprint(f"Nice to meet you,{name}!")';
+    }
+
+    function updateProblemSettingsUI() {
+        const project=projects[activeProjectIndex];
+        const testToolsSection=document.getElementById('test-tools-section');
+        const toolsTestIcon=document.getElementById('tools-test-icon');
+        const statusIcon=document.getElementById('test-mode-status-icon');
+        const statusText=document.getElementById('test-mode-status-text');
+        const resetOpt=document.getElementById('reset-template-opt');
+        const exitOpt=document.getElementById('exit-test-mode-opt');
+        
+        if(project&&project.id==='main') {
+            if(testToolsSection) testToolsSection.classList.add('opacity-50','pointer-events-none');
+            if(toolsTestIcon) { toolsTestIcon.classList.remove('text-green-400'); toolsTestIcon.classList.add('text-gray-500'); }
+            if(statusIcon) { statusIcon.classList.remove('text-green-400'); statusIcon.classList.add('text-gray-500'); }
+            if(statusText) { statusText.innerText="INACTIVE"; statusText.classList.remove('text-green-400'); statusText.classList.add('text-gray-400'); }
+        } else {
+            if(testToolsSection) testToolsSection.classList.remove('opacity-50','pointer-events-none');
+            if(project) {
+                if(project.testMode) {
+                    if(toolsTestIcon) { toolsTestIcon.classList.remove('text-gray-500'); toolsTestIcon.classList.add('text-green-400'); }
+                    if(statusIcon) { statusIcon.classList.remove('text-gray-500'); statusIcon.classList.add('text-green-400'); }
+                    if(statusText) { statusText.innerText="ACTIVE"; statusText.classList.remove('text-gray-400'); statusText.classList.add('text-green-400'); }
+                    if(exitOpt) exitOpt.classList.remove('disabled');
+                } else {
+                    if(toolsTestIcon) { toolsTestIcon.classList.remove('text-green-400'); toolsTestIcon.classList.add('text-gray-500'); }
+                    if(statusIcon) { statusIcon.classList.remove('text-green-400'); statusIcon.classList.add('text-gray-500'); }
+                    if(statusText) { statusText.innerText="INACTIVE"; statusText.classList.remove('text-green-400'); statusText.classList.add('text-gray-400'); }
+                    if(exitOpt) exitOpt.classList.add('disabled');
+                }
+                const isSafe=project.testMode;
+                const hasTemplate=!!project.defaultFiles;
+                if(isSafe&&hasTemplate) { if(resetOpt) resetOpt.classList.remove('disabled'); } 
+                else { if(resetOpt) resetOpt.classList.add('disabled'); }
+            }
+        }
+    }
+
+    function updateSettingsDropdownState() {
+        document.getElementById('layout-opt-right')?.classList.remove('selected'); document.getElementById('layout-opt-bottom')?.classList.remove('selected');
+        if(currentLayout==='right') document.getElementById('layout-opt-right')?.classList.add('selected'); else document.getElementById('layout-opt-bottom')?.classList.add('selected');
+        const segIdx=(id,idx)=>{ const g=document.getElementById(id)?.parentElement; if(g) g.style.setProperty('--seg-index',idx); };
+        segIdx('layout-opt-right',currentLayout==='right'?0:1);
+        segIdx('output-mode-default',currentOutputMode==='popup'?1:0);
+        document.getElementById('output-mode-default')?.classList.remove('selected'); document.getElementById('output-mode-popup')?.classList.remove('selected');
+        if(currentOutputMode==='popup') document.getElementById('output-mode-popup')?.classList.add('selected'); else document.getElementById('output-mode-default')?.classList.add('selected');
+    }
+
+    function updateLangUI(lang) {
+        const logoIcon=document.getElementById('logo-icon');
+        const info=langInfo(lang);
+        if(logoIcon) { logoIcon.innerText=info.badge; logoIcon.className="w-7 h-7 rounded "+info.badgeClass+" flex items-center justify-center text-white font-bold shadow-md flex-shrink-0 transition-all duration-300"; }
+        document.title='compilor p ('+info.title+')';
+        if(typeof editor!=='undefined') editor.setOption('mode',info.mode);
+        setFavicon(lang);
+        if(typeof updateDropdownUI==='function') updateDropdownUI('lang-dropdown', lang);
+    }
+
+    function faviconSVG(c1,c2) {
+        return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="'+c1+'"/><stop offset="1" stop-color="'+c2+'"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="#0d1117"/><rect x="2" y="2" width="60" height="60" rx="14" fill="none" stroke="url(#g)" stroke-opacity="0.5" stroke-width="2"/><path d="M21 20l14 12-14 12" fill="none" stroke="url(#g)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><rect x="39" y="41" width="10" height="5" rx="2.5" fill="url(#g)"/></svg>';
+    }
+
+    function setFavicon(lang) {
+        const link=document.getElementById('app-favicon');
+        if(!link) return;
+        const colors=langInfo(lang).fav;
+        link.href='data:image/svg+xml,'+encodeURIComponent(faviconSVG(colors[0],colors[1]));
+    }
+
+    function changeLanguage(newLang) {
+        if(isRunning||isReorderMode) return;
+        if(newLang===currentLang) return;
+        clearOutput();
+        isChangingLang=true;
+        saveCurrentProject();
+        currentLang=newLang; localStorage.setItem("galaxy_lang", newLang);
+        updateLangUI(newLang); initProjects();
+        if(typeof sxSyncLang==='function') sxSyncLang();
+        isChangingLang=false;
+    }
+
+    var langSwitching=false;
+
+    async function selectLanguage(lang) { 
+        if(isRunning) { if(lang!==currentLang) shakeStopButton(); return; }
+        if(isReorderMode||langSwitching) return;
+        if(lang===currentLang) return;
+        const langMenu=document.querySelector('#lang-dropdown .dropdown-menu');
+        if(langMenu) langMenu.style.transition='none';
+        toggleDropdown('lang-dropdown'); 
+        void document.body.offsetWidth;
+        if(langMenu) requestAnimationFrame(function(){ langMenu.style.transition=''; });
+        langSwitching=true;
+
+        const logo=document.getElementById('logo-icon');
+        const lr=logo.getBoundingClientRect();
+        const ox=lr.left+lr.width/2; const oy=lr.top+lr.height/2;
+        const vw=window.innerWidth; const vh=window.innerHeight;
+        const radius=Math.ceil(Math.hypot(Math.max(ox,vw-ox),Math.max(oy,vh-oy)));
+        const root=document.documentElement;
+        root.style.setProperty('--vt-x',ox+'px');
+        root.style.setProperty('--vt-y',oy+'px');
+        root.style.setProperty('--vt-r',radius+'px');
+
+        try {
+            if(document.startViewTransition) {
+                const vt=document.startViewTransition(function(){ changeLanguage(lang); });
+                await vt.finished;
+            } else {
+                await document.body.animate([{opacity:1},{opacity:0}],{duration:160,easing:'ease-in'}).finished;
+                changeLanguage(lang);
+                await document.body.animate([{opacity:0},{opacity:1}],{duration:260,easing:'ease-out'}).finished;
+            }
+        } catch(_) {
+            if(currentLang!==lang) changeLanguage(lang);
+        }
+
+        logo.classList.remove('logo-pop'); void logo.offsetWidth; logo.classList.add('logo-pop');
+        setTimeout(function(){ logo.classList.remove('logo-pop'); },650);
+        langSwitching=false;
+    }
+
+    function handleSaveTemplate() {
+        const project=projects[activeProjectIndex];
+        if(!project) return;
+        if(project.testMode) {
+            showConfirm("Overwrite Template", "A template already exists. Are you sure you want to overwrite it with the current code?", function(){ executeSaveTemplate(project); });
+        } else { executeSaveTemplate(project); }
+    }
+    
+    function executeSaveTemplate(project) {
+        project.defaultFiles=JSON.parse(JSON.stringify(project.files));
+        project.testMode=true; saveProjectsToStorage(); updateProblemSettingsUI();
+        const dropdown=document.getElementById('tools-dropdown');
+        if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger').classList.remove('active'); }
+        showModal("Saved", "Template saved and Test Mode enabled.");
+    }
+    
+    function resetToTemplate() {
+        if(isRunning) return;
+        const project=projects[activeProjectIndex];
+        if(!project||!project.testMode||!project.defaultFiles) return;
+        showConfirm("Reset to Template", "This will overwrite your current code with the saved template. Continue?", ()=>{
+            project.files=JSON.parse(JSON.stringify(project.defaultFiles));
+            project.activeFileIndex=0; saveProjectsToStorage();
+            const dropdown=document.getElementById('tools-dropdown');
+            if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger')?.classList.remove('active'); }
+            loadProject(activeProjectIndex);
+        });
+    }
+    
+    function exitTestMode() {
+        const project=projects[activeProjectIndex];
+        if(!project||!project.testMode) return;
+        showConfirm("Exit Test Mode", "Are you sure you want to exit test mode? (Your saved template will be kept)", ()=>{
+            project.testMode=false; saveProjectsToStorage(); updateProblemSettingsUI();
+            const dropdown=document.getElementById('tools-dropdown');
+            if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger')?.classList.remove('active'); }
+        });
+    }
+
+    function updateProblemContentPlaceholder() {
+        if(problemContentEl.innerText.trim()==="") problemContentEl.classList.add('empty');
+        else problemContentEl.classList.remove('empty');
+    }
+    
+    var lastProblemSel=null;
+    var boldNormTimer=null;
+    var problemComposing=false;
+
+    function getProblemSelOffsets() {
+        const sel=window.getSelection();
+        if(!sel||!sel.rangeCount) return null;
+        const r=sel.getRangeAt(0);
+        if(!problemContentEl.contains(r.startContainer)||!problemContentEl.contains(r.endContainer)) return null;
+        const pre=document.createRange();
+        pre.selectNodeContents(problemContentEl);
+        pre.setEnd(r.startContainer,r.startOffset);
+        const start=pre.toString().length;
+        pre.setEnd(r.endContainer,r.endOffset);
+        const end=pre.toString().length;
+        return {start:start,end:end};
+    }
+
+    function setProblemSelOffsets(o) {
+        if(!o) return;
+        const walker=document.createTreeWalker(problemContentEl,NodeFilter.SHOW_TEXT);
+        let pos=0; let n; let startNode=null; let startOff=0; let endNode=null; let endOff=0;
+        while((n=walker.nextNode())) {
+            const len=n.nodeValue.length;
+            if(!startNode&&o.start<=pos+len) { startNode=n; startOff=o.start-pos; }
+            if(!endNode&&o.end<=pos+len) { endNode=n; endOff=o.end-pos; break; }
+            pos+=len;
+        }
+        if(!startNode||!endNode) return;
+        const r=document.createRange();
+        r.setStart(startNode,startOff); r.setEnd(endNode,endOff);
+        const sel=window.getSelection();
+        sel.removeAllRanges(); sel.addRange(r);
+    }
+
+    document.addEventListener('selectionchange',function() {
+        const o=getProblemSelOffsets();
+        if(o) lastProblemSel=o;
+    });
+
+    function elementIsBold(el,parentBold) {
+        const fw=(el.style&&el.style.fontWeight)||'';
+        if(fw) return fw==='bold'||fw==='bolder'||parseInt(fw)>=600;
+        const t=el.tagName;
+        if(t==='B'||t==='STRONG'||t==='TH'||/^H[1-6]$/.test(t)) return true;
+        return parentBold;
+    }
+
+    function canonicalizeBold(root) {
+        const boldTexts=[];
+        const walk=function(node,pb) {
+            Array.from(node.childNodes).forEach(function(ch) {
+                if(ch.nodeType===3) { if(pb&&ch.nodeValue.length) boldTexts.push(ch); }
+                else if(ch.nodeType===1) walk(ch,elementIsBold(ch,pb));
+            });
+        };
+        walk(root,false);
+        Array.from(root.querySelectorAll('b,strong')).forEach(function(el) {
+            const p=el.parentNode;
+            while(el.firstChild) p.insertBefore(el.firstChild,el);
+            p.removeChild(el);
+        });
+        root.querySelectorAll('[style]').forEach(function(el) {
+            el.style.fontWeight='';
+            const st=el.getAttribute('style');
+            if(!st||!st.trim()) el.removeAttribute('style');
+        });
+        boldTexts.forEach(function(t) {
+            const b=document.createElement('b');
+            t.parentNode.insertBefore(b,t);
+            b.appendChild(t);
+        });
+        root.querySelectorAll('b').forEach(function(b) {
+            let n=b.nextSibling;
+            while(n&&n.nodeType===1&&n.tagName==='B') {
+                while(n.firstChild) b.appendChild(n.firstChild);
+                const r=n; n=n.nextSibling; r.parentNode.removeChild(r);
+            }
+        });
+    }
+
+    function problemBoldNeedsNormalize() {
+        if(problemContentEl.querySelector('strong,b b,[style*="font-weight"]')) return true;
+        const bs=problemContentEl.querySelectorAll('b');
+        for(let i=0;i<bs.length;i++) {
+            const n=bs[i].nextSibling;
+            if(n&&n.nodeType===1&&n.tagName==='B') return true;
+        }
+        return false;
+    }
+
+    function normalizeProblemBold() {
+        if(!problemBoldNeedsNormalize()) return false;
+        const sel=getProblemSelOffsets();
+        canonicalizeBold(problemContentEl);
+        if(sel) setProblemSelOffsets(sel);
+        return true;
+    }
+
+    function runBoldNormalize() {
+        if(problemComposing) return;
+        if(normalizeProblemBold()&&!isChangingProject) {
+            projects[activeProjectIndex].desc=problemContentEl.innerText.trim()===""?"":problemContentEl.innerHTML;
+            if(typeof saveProjectsToStorage==='function') saveProjectsToStorage();
+        }
+    }
+
+    problemContentEl.addEventListener('input', function(){
+        updateProblemContentPlaceholder();
+        if(!isChangingProject) {
+            if(this.innerText.trim()==="") projects[activeProjectIndex].desc="";
+            else projects[activeProjectIndex].desc=this.innerHTML;
+            if(typeof saveProjectsToStorage==='function') saveProjectsToStorage();
+        }
+        clearTimeout(boldNormTimer);
+        if(!problemComposing) boldNormTimer=setTimeout(runBoldNormalize,250);
+    });
+
+    problemContentEl.addEventListener('compositionstart', function(){ problemComposing=true; });
+    problemContentEl.addEventListener('compositionend', function(){
+        problemComposing=false;
+        clearTimeout(boldNormTimer);
+        boldNormTimer=setTimeout(runBoldNormalize,250);
+    });
+
+    problemContentEl.addEventListener('paste', function(e){
+        e.preventDefault();
+        let html=''; let text='';
+        if(e.clipboardData||e.originalEvent?.clipboardData) {
+            html=(e.clipboardData||e.originalEvent.clipboardData).getData('text/html');
+            text=(e.clipboardData||e.originalEvent.clipboardData).getData('text/plain');
+        } else if(window.clipboardData) { text=window.clipboardData.getData('Text'); }
+
+        if(html) document.execCommand('insertHTML',false,cleanHTML(html));
+        else if(text) document.execCommand('insertText',false,text);
+        problemContentEl.dispatchEvent(new Event('input'));
+    });
+
+    function cleanHTML(html) {
+        const div=document.createElement('div'); div.innerHTML=html;
+        div.querySelectorAll('style,script,meta,link,title,head').forEach(el=>el.remove());
+        canonicalizeBold(div);
+        div.querySelectorAll('*').forEach(el=>{
+            const s=el.style;
+            const isItalic=(s.fontStyle==='italic')||['I','EM'].includes(el.tagName);
+            const isUnderline=(s.textDecoration.includes('underline'))||el.tagName==='U';
+            el.removeAttribute('style'); el.removeAttribute('class');
+            if(el.tagName==='FONT') { el.removeAttribute('color'); el.removeAttribute('face'); el.removeAttribute('size'); }
+            if(isItalic&&!['I','EM'].includes(el.tagName)) { const wrap=document.createElement('i'); while(el.firstChild) wrap.appendChild(el.firstChild); el.appendChild(wrap); }
+            if(isUnderline&&el.tagName!=='U') { const wrap=document.createElement('u'); while(el.firstChild) wrap.appendChild(el.firstChild); el.appendChild(wrap); }
+        });
+        return div.innerHTML;
+    }
+
+    function toggleProblemBold() {
+        const cur=getProblemSelOffsets();
+        if(!cur&&lastProblemSel) { problemContentEl.focus(); setProblemSelOffsets(lastProblemSel); }
+        else problemContentEl.focus();
+        document.execCommand('bold',false,null);
+        normalizeProblemBold();
+        problemContentEl.focus();
+        problemContentEl.dispatchEvent(new Event('input'));
+    }
+
+    async function pasteToProblem() {
+        try {
+            problemContentEl.focus();
+            const clipboardItems=await navigator.clipboard.read();
+            let pasted=false;
+            for(const item of clipboardItems) {
+                if(item.types.includes('text/html')) {
+                    const blob=await item.getType('text/html'); const htmlText=await blob.text();
+                    document.execCommand('selectAll',false,null); document.execCommand('insertHTML',false,cleanHTML(htmlText));
+                    pasted=true; break;
+                }
+            }
+            if(!pasted) {
+                const text=await navigator.clipboard.readText();
+                if(text) { document.execCommand('selectAll',false,null); document.execCommand('insertText',false,text); }
+            }
+            problemContentEl.dispatchEvent(new Event('input'));
+        } catch(err) { 
+            try {
+                const text=await navigator.clipboard.readText();
+                problemContentEl.focus(); document.execCommand('selectAll',false,null); document.execCommand('insertText',false,text);
+                problemContentEl.dispatchEvent(new Event('input'));
+            } catch(e) {
+                if(typeof showModal==='function') showModal("Paste Error", "Could not read clipboard. Please paste manually (Ctrl+V)"); 
+            }
+        }
+    }
+
+    function undoCode() { if(isRunning||isReorderMode) return; editor.undo(); }
+    function redoCode() { if(isRunning||isReorderMode) return; editor.redo(); }
+    
+    function toggleComments() {
+        const doc=editor.getDoc();
+        if (doc._commentsHidden) {
+            if(doc._commentMarkers) doc._commentMarkers.forEach(marker=>marker.clear());
+            doc._commentMarkers=[]; doc._commentsHidden=false;
+        } else {
+            const code=doc.getValue(); let regex;
+            if(currentLang==='cpp') regex=/(\/\/[^\n]*)|(\/\*[\s\S]*?\*\/)|("[^"\\]*(?:\\.[^"\\]*)*")/g;
+            else regex=/(#.*)|("[^"\\]*(?:\\.[^"\\]*)*")|('[^'\\]*(?:\\.[^'\\]*)*')/g;
+            let match;
+            if(!doc._commentMarkers) doc._commentMarkers=[];
+            while((match=regex.exec(code))!==null) {
+                let isComment=false;
+                if(currentLang==='cpp') { if(match[1]||match[2]) isComment=true; } 
+                else { if(match[1]) isComment=true; }
+                if(isComment) {
+                    const marker=doc.markText(doc.posFromIndex(match.index), doc.posFromIndex(match.index+match[0].length), {collapsed:true, atomic:true, inclusiveLeft:true});
+                    doc._commentMarkers.push(marker);
+                }
+            }
+            doc._commentsHidden=true;
+        }
+        updateCommentButtonUI(doc);
+        const dropdown=document.getElementById('tools-dropdown');
+        if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger')?.classList.remove('active'); }
+    }
+    
+    function updateCommentButtonUI(doc) {
+        const btn=document.getElementById('toggle-comment-btn'); if(!btn) return;
+        if (doc._commentsHidden) {
+            btn.innerHTML=`<svg class="w-4 h-4 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg> <span class="text-xs">Show Comments</span>`;
+            btn.title="Show Comments";
+        } else {
+            btn.innerHTML=`<svg class="w-4 h-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" /></svg> <span class="text-xs">Hide Comments</span>`;
+            btn.title="Hide Comments";
+        }
+    }
+
+    const currentInputDisplay=document.getElementById('current-input-display');
+    const outputPre=document.getElementById('output');
+    const runBtn=document.getElementById('run-btn');
+    const stopBtn=document.getElementById('stop-btn');
+    const terminalContainer=document.getElementById('terminal-container');
+    const terminalCursor=document.querySelector('.terminal-cursor');
+
+    function focusInput() {
+        if(isRunning&&currentInputDisplay.getAttribute("contenteditable")==="true") {
+            currentInputDisplay.focus();
+            if(typeof window.getSelection!=="undefined"&&typeof document.createRange!=="undefined") {
+                let range=document.createRange(); range.selectNodeContents(currentInputDisplay); range.collapse(false);
+                let sel=window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+            }
+        }
+    }
+
+    currentInputDisplay.addEventListener('keydown', function(e){
+        if(e.key==='Enter') { e.preventDefault(); sendInput(); }
+    });
+
+    currentInputDisplay.addEventListener('paste', function(e){
+        e.preventDefault();
+        let text='';
+        if(e.clipboardData||e.originalEvent?.clipboardData) text=(e.clipboardData||e.originalEvent.clipboardData).getData('text/plain');
+        else if(window.clipboardData) text=window.clipboardData.getData('Text');
+        text=text.replace(/\r/g,'');
+        text=text.replace(/[\u200B-\u200D\uFEFF\u200E\u200F]/g,'');
+        text=text.replace(/\u00A0/g,' ');
+        const selection=window.getSelection();
+        if(!selection.rangeCount) return;
+        selection.deleteFromDocument(); selection.getRangeAt(0).insertNode(document.createTextNode(text)); selection.collapseToEnd();
+        currentInputDisplay.dispatchEvent(new Event('input'));
+    });
+
+    function sendInput() {
+        if(!isRunning||!socket) return;
+        let text=currentInputDisplay.innerText;
+        text=text.replace(/\n$/,''); 
+        text=text.replace(/[\u200B-\u200D\uFEFF\u200E\u200F]/g,'');
+        text=text.replace(/\u00A0/g,' ');
+        const project=projects[activeProjectIndex];
+        project.lastInput=text; saveProjectsToStorage(); refreshLastInputBtn();
+        const echo=document.createElement('span'); echo.className='terminal-input-echo animate-fade-in-up block whitespace-pre-wrap'; echo.innerText=text+'\n'; 
+        outputPre.appendChild(echo); 
+        socket.emit('send_input', {input:text}); 
+        currentInputDisplay.innerText=""; terminalContainer.scrollTo({top:terminalContainer.scrollHeight, behavior:'smooth'}); 
+    }
+
+    function isInputActive() {
+        return isRunning&&currentInputDisplay.getAttribute("contenteditable")==="true";
+    }
+
+    function refreshLastInputBtn() {
+        const btn=document.getElementById('last-input-btn');
+        if(!btn) return;
+        const tipText=document.getElementById('li-tip-text'); const tipHint=document.getElementById('li-tip-hint');
+        const project=projects[activeProjectIndex];
+        const last=project?project.lastInput:null;
+        const has=last!==null&&last!==undefined&&last!=="";
+        const usable=has&&isInputActive();
+        btn.classList.toggle('is-disabled',!usable);
+        btn.setAttribute('aria-disabled',usable?'false':'true');
+        if(tipText) {
+            let preview='No previous input';
+            if(has) {
+                preview=String(last);
+                const lines=preview.split('\n');
+                if(lines.length>6) preview=lines.slice(0,6).join('\n')+'\n…';
+                if(preview.length>160) preview=preview.slice(0,160)+'…';
+            }
+            tipText.textContent=preview;
+            tipText.classList.toggle('li-none',!has);
+        }
+        if(tipHint) tipHint.textContent=(has&&!usable)?'Available while the program is waiting for input':'';
+    }
+
+    function updateConnectionUI(connected) {
+        const btn=document.getElementById('run-btn'); const wrap=document.getElementById('run-wrap');
+        if(!btn||!wrap) return;
+        btn.classList.toggle('is-offline',!connected);
+        wrap.classList.toggle('is-offline',!connected);
+        btn.setAttribute('aria-disabled',connected?'false':'true');
+        btn.title=connected?'Run Code (Ctrl+Enter)':'';
+    }
+
+    function flashOfflineTip() {
+        const wrap=document.getElementById('run-wrap');
+        if(!wrap) return;
+        wrap.classList.add('show-tip');
+        clearTimeout(flashOfflineTip.tid);
+        flashOfflineTip.tid=setTimeout(function(){ wrap.classList.remove('show-tip'); },2400);
+    }
+
+    function fillLastInput() {
+        if(!isInputActive()||!socket) return;
+        const project=projects[activeProjectIndex];
+        if(project&&project.lastInput!==null&&project.lastInput!==undefined&&project.lastInput!=="") {
+            const text=String(project.lastInput).replace(/\r/g,'');
+            const echo=document.createElement('span'); echo.className='terminal-input-echo animate-fade-in-up block whitespace-pre-wrap'; echo.innerText=text+'\n';
+            outputPre.appendChild(echo);
+            socket.emit('send_input', {input:text});
+            currentInputDisplay.innerText="";
+            terminalContainer.scrollTo({top:terminalContainer.scrollHeight, behavior:'smooth'});
+            focusInput(); refreshLastInputBtn();
+        }
+    }
+
+    if(socket) {
+        socket.on('connect', ()=>{ 
+            if(statusDot) statusDot.className="status-dot status-connected"; 
+            if(statusText) { statusText.innerText="Connected"; statusText.className="text-green-500 text-xs transition-colors duration-300"; }
+            updateConnectionUI(true);
+        });
+        socket.on('disconnect', ()=>{ 
+            if(statusDot) statusDot.className="status-dot status-disconnected"; 
+            if(statusText) { statusText.innerText="Disconnected"; statusText.className="text-red-500 text-xs transition-colors duration-300"; }
+            updateConnectionUI(false);
+            if(isRunning) {
+                const loader=document.getElementById('compile-loader'); if(loader) loader.remove();
+                const note=document.createElement('span'); note.className='text-red-400 block'; note.innerText='\n[Connection lost]';
+                outputPre.appendChild(note);
+                setRunningState(false);
+            }
+        });
+        socket.on('connect_error', ()=>{ updateConnectionUI(false); });
+        updateConnectionUI(socket.connected);
+        socket.on('program_output', (msg)=>{
+            const loader=document.getElementById('compile-loader'); 
+            if(loader) {
+                loader.remove();
+                if(isRunning) { currentInputDisplay.setAttribute("contenteditable","true"); if(terminalCursor) terminalCursor.style.display='inline-block'; focusInput(); refreshLastInputBtn(); }
+            }
+            const span=document.createElement('span'); span.className='terminal-output'; span.innerHTML=formatCompilerOutput(msg.data); outputPre.appendChild(span); 
+            requestAnimationFrame(()=>{ terminalContainer.scrollTo({top:terminalContainer.scrollHeight, behavior:'auto'}); });
+        });
+        socket.on('program_status', (msg)=>{
+            if(msg.status==='finished') {
+                const endTag=document.createElement('span'); endTag.className='text-gray-400 animate-fade-in-up block mt-1'; endTag.innerText="\n[code end]";
+                outputPre.appendChild(endTag); terminalContainer.scrollTo({top:terminalContainer.scrollHeight, behavior:'smooth'}); setRunningState(false);
+            } else if(msg.status==='error') {
+                const loader=document.getElementById('compile-loader'); if(loader) loader.remove(); setRunningState(false);
+            }
+        });
+    }
+    
+    function formatCompilerOutput(text) {
+        let safeText=text.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g,'').replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+        safeText=safeText.replace(/(\w+\.\w+:\d+:\d+:)(\s*error:)/g,'<span class="terminal-path">$1</span><span class="terminal-error">$2</span>');
+        safeText=safeText.replace(/(\w+\.\w+:\d+:\d+:)(\s*warning:)/g,'<span class="terminal-path">$1</span><span class="terminal-warning">$2</span>');
+        safeText=safeText.replace(/(\w+\.\w+:\d+:\d+:)(\s*note:)/g,'<span class="terminal-path">$1</span><span class="terminal-note">$2</span>');
+        safeText=safeText.replace(/(fatal error:)/g,'<span class="terminal-error">$1</span>');
+        safeText=safeText.replace(/(Traceback \(most recent call last\):)/g,'<span class="terminal-error">$1</span>');
+        safeText=safeText.replace(/(File ".*", line \d+.*)/g,'<span class="terminal-path">$1</span>');
+        safeText=safeText.replace(/^(\w+Error:)/gm,'<span class="terminal-error">$1</span>');
+        return safeText;
+    }
+
+    function buildCompileLoader() {
+        const mk=function(tag,cls,text) { const e=document.createElement(tag); if(cls) e.className=cls; if(text!==undefined) e.textContent=text; return e; };
+
+        const loader=mk('div','compile-loader'); loader.id='compile-loader';
+
+        const bounce=mk('div','cl-bounce');
+        for(let i=0;i<3;i++) bounce.appendChild(mk('i'));
+        loader.appendChild(bounce);
+
+        loader.appendChild(mk('div','cl-title',currentLang==='cpp'?'Compiling':'Starting'));
+
+        const timer=mk('span','cl-timer','0.0s');
+        loader.appendChild(timer);
+
+        const t0=performance.now();
+        const tid=setInterval(function() {
+            if(!document.body.contains(loader)) { clearInterval(tid); return; }
+            timer.textContent=((performance.now()-t0)/1000).toFixed(1)+'s';
+        },100);
+        return loader;
+    }
+
+    function setRunningState(running) {
+        isRunning=running;
+        if(running) {
+            runBtn.classList.add('hidden'); stopBtn.classList.remove('hidden'); 
+            currentInputDisplay.setAttribute("contenteditable","false");
+            if(terminalCursor) terminalCursor.style.display='none';
+            editor.setOption("readOnly",true);
+            outputPre.innerHTML=''; outputPre.appendChild(buildCompileLoader());
+        } else {
+            runBtn.classList.remove('hidden'); stopBtn.classList.add('hidden'); 
+            currentInputDisplay.setAttribute("contenteditable","false"); currentInputDisplay.innerText="";
+            if(terminalCursor) terminalCursor.style.display='none';
+            editor.setOption("readOnly",false);
+        }
+        refreshLastInputBtn();
+    }
+
+    function runCode() { 
+        if(!socket||!socket.connected) { flashOfflineTip(); return; }
+        if(typeof switchOutputView==='function') switchOutputView('terminal');
+        if(typeof clearCompileErrors==='function') clearCompileErrors();
+        const btn=document.getElementById('output-toggle-btn');
+        const isOpen=btn.classList.contains('active');
+        if(currentOutputMode==='popup') { if(typeof toggleOutputPanel==='function') toggleOutputPanel(true); } 
+        else if(!isOpen) { if(typeof toggleOutputPanel==='function') toggleOutputPanel(true); }
+        
+        if(socket) { 
+            setRunningState(true); 
+            const project=projects[activeProjectIndex];
+            if(project&&project.files&&project.files[project.activeFileIndex]) { project.files[project.activeFileIndex].code=editor.getValue(); saveProjectsToStorage(); }
+            const activeFiles=project?project.files:[];
+            socket.emit('run_code_v2', {files:activeFiles, lang:currentLang, code:editor.getValue()}); 
+        } else { showModal("Error", "Cannot connect to server."); } 
+    }
+    
+    document.addEventListener('keydown',function(e) {
+        if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey)||e.shiftKey||e.altKey) return;
+        e.preventDefault(); e.stopPropagation();
+        if(isRunning||isReorderMode||langSwitching) return;
+        if(modalOverlay&&modalOverlay.classList.contains('open')) return;
+        if(!socket||!socket.connected) { flashOfflineTip(); return; }
+        const btn=document.getElementById('run-btn');
+        if(btn&&!btn.classList.contains('hidden')) {
+            btn.classList.add('kbd-press');
+            setTimeout(function(){ btn.classList.remove('kbd-press'); },180);
+            btn.click();
+        }
+    },true);
+
+    function shakeStopButton() {
+        const b=document.getElementById('stop-btn');
+        if(!b||b.classList.contains('hidden')) return;
+        b.classList.remove('stop-shake');
+        void b.offsetWidth;
+        b.classList.add('stop-shake');
+        setTimeout(function(){ b.classList.remove('stop-shake'); },520);
+    }
+
+    function stopCode() { if(socket) socket.emit('stop_code'); const loader=document.getElementById('compile-loader'); if(loader) loader.remove(); setRunningState(false); }
+    function clearOutput() { outputPre.innerHTML=""; currentInputDisplay.innerText=""; }
+    
+    function copyCode() { 
+        editor.execCommand('selectAll'); editor.focus(); 
+        navigator.clipboard.writeText(editor.getValue()).then(()=>{ 
+            const btn=document.getElementById('copy-btn'); const originalContent=btn.innerHTML; 
+            btn.innerHTML=`<svg class="w-4 h-4 text-green-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M20 6L9 17l-5-5"/></svg> <span class="text-xs text-green-400">Copied!</span>`; 
+            setTimeout(()=>{ btn.innerHTML=originalContent; },2000); 
+        }); 
+    }
+
+    function clearAllCode() { 
+        if(isRunning||isReorderMode) return;
+        showConfirm("Clear All", "Are you sure you want to clear all code in this file? This action cannot be undone.", ()=>{ 
+            editor.setValue(""); clearOutput(); 
+            const dropdown=document.getElementById('tools-dropdown');
+            if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger')?.classList.remove('active'); }
+        }); 
+    }
+
+    function insertHelloWorld(auto=false) { 
+        if(isRunning||isReorderMode) return;
+        const dropdown=document.getElementById('tools-dropdown');
+        if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger')?.classList.remove('active'); }
+        if(!auto) { showConfirm("Insert Template", "Clear current code and insert Hello World template?", ()=>{ editor.setValue(getHelloWorld(currentLang)); }); return; }
+        editor.setValue(getHelloWorld(currentLang));
+    }
+
+    async function clearAndPaste() { 
+        if(isRunning||isReorderMode) return;
+        const dropdown=document.getElementById('tools-dropdown');
+        if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger')?.classList.remove('active'); }
+        showConfirm("Paste Code", "Clear all code in this file and paste from clipboard?", async()=>{ 
+            try { 
+                const text=await navigator.clipboard.readText(); 
+                if(text) { editor.setValue(text); clearOutput(); } else { showModal("Notice", "Clipboard is empty."); }
+            } catch(err) { showModal("Paste Error", "Could not access clipboard. Please ensure you have granted permission or paste manually (Ctrl+V)."); }
+        });
+    }
+
+    var compileErrors={};
+    var compileErrorHandles=[];
+    var runOutputTail='';
+    function errorFileKey(name) {
+        const p=projects[activeProjectIndex];
+        return (p?p.id:'')+'::'+name;
+    }
+    function activeFileName() {
+        const p=projects[activeProjectIndex];
+        const f=p&&p.files&&p.files[p.activeFileIndex];
+        return f?f.name:'';
+    }
+    function clearErrorHandles() {
+        compileErrorHandles.forEach(h=>editor.removeLineClass(h,'gutter','cm-error-gutter'));
+        compileErrorHandles=[];
+    }
+    function clearCompileErrors() {
+        clearErrorHandles();
+        compileErrors={};
+        runOutputTail='';
+    }
+    function applyCompileErrors() {
+        clearErrorHandles();
+        const entry=compileErrors[errorFileKey(activeFileName())];
+        if(!entry||entry.code!==editor.getValue()) return;
+        entry.lines.forEach(n=>{
+            if(n>=0&&n<editor.lineCount()) compileErrorHandles.push(editor.addLineClass(n,'gutter','cm-error-gutter'));
+        });
+    }
+    function parseCompileErrors(text) {
+        const p=projects[activeProjectIndex];
+        if(!p||!p.files) return;
+        const names=p.files.map(f=>f.name);
+        const found={};
+        const add=(name,line)=>{ (found[name]=found[name]||new Set()).add(line); };
+        const clean=text.replace(/\x1b\[[0-9;]*m/g,'');
+        let m;
+        const re=/(?:^|\n)\s*([^\s:\n][^:\n]*?):(\d+):(?:\d+:)?\s*(?:fatal )?error\b/g;
+        while((m=re.exec(clean))) {
+            const base=m[1].split(/[\\/]/).pop();
+            if(names.includes(base)) add(base,parseInt(m[2],10)-1);
+        }
+        if(currentLang==='java'&&/(Exception|Error)\b/.test(clean)) {
+            const jr=/\bat [\w$.<>]+\(([\w$]+\.java):(\d+)\)/g;
+            while((m=jr.exec(clean))) {
+                if(names.includes(m[1])) { add(m[1],parseInt(m[2],10)-1); break; }
+            }
+        }
+        if(currentLang==='python'&&/(Error|Exception)\b/.test(clean)) {
+            const pr=/File "([^"]+)", line (\d+)/g;
+            let last=null;
+            while((m=pr.exec(clean))) {
+                const base=m[1].split(/[\\/]/).pop();
+                if(names.includes(base)) last=[base,parseInt(m[2],10)-1];
+            }
+            if(last) add(last[0],last[1]);
+        }
+        Object.keys(found).forEach(name=>{
+            const file=p.files.find(f=>f.name===name);
+            compileErrors[errorFileKey(name)]={lines:[...found[name]],code:file?(file.code||''):''};
+        });
+        applyCompileErrors();
+    }
+    editor.on('change',function(cm,ch) {
+        if(ch.origin==='setValue') { applyCompileErrors(); return; }
+        if(!compileErrorHandles.length) return;
+        const from=ch.from.line,to=ch.from.line+Math.max(ch.text.length,ch.removed?ch.removed.length:1)-1;
+        compileErrorHandles=compileErrorHandles.filter(h=>{
+            const n=editor.getLineNumber(h);
+            if(n===null) return false;
+            if(n>=from&&n<=to) { editor.removeLineClass(h,'gutter','cm-error-gutter'); return false; }
+            return true;
+        });
+        const key=errorFileKey(activeFileName());
+        if(compileErrors[key]) {
+            compileErrors[key].lines=compileErrorHandles.map(h=>editor.getLineNumber(h)).filter(n=>n!==null);
+            compileErrors[key].code=editor.getValue();
+        }
+    });
+    if(socket) {
+        socket.on('program_output',function(d) {
+            if(!d||typeof d.data!=='string') return;
+            if(d.data.startsWith('error: compilation failed')) parseCompileErrors(d.data);
+            else if(currentLang==='python'||currentLang==='java') runOutputTail=(runOutputTail+d.data).slice(-8000);
+        });
+        socket.on('program_status',function() {
+            if((currentLang==='python'||currentLang==='java')&&runOutputTail) parseCompileErrors(runOutputTail);
+            runOutputTail='';
+        });
+    }
+</script>

@@ -1,0 +1,185 @@
+<script>
+    var socket;
+    try { socket=io(); } catch(e) { console.error("Socket.io fail to load",e); }
+
+    var isRunning=false;
+    var statusDot=document.getElementById('status-indicator');
+    var statusText=document.getElementById('status-text');
+    var currentLayout='right';
+    var currentOutputMode='default';
+    var fontSize=14;
+    var problemFontSize=14; 
+    var currentLang='cpp'; 
+    
+    var projects=[];
+    var folders=[];
+    var currentFolderId=null;
+    var activeProjectIndex=0;
+    var currentSideView='list'; 
+    var currentTheme='modern'; 
+    var enableAnimations=true; 
+
+    let isReorderMode=false;
+    let reorderBackup=[];
+    let reorderFolderBackup=[];
+    let originalSettingsHTML={ btn:'', menu:'' };
+
+    const modalOverlay=document.getElementById('modal-overlay');
+    const modalTitle=document.getElementById('modal-title');
+    const modalMessage=document.getElementById('modal-message');
+    const modalInput=document.getElementById('modal-input');
+    const modalFooter=document.getElementById('modal-footer');
+
+    const problemContainer=document.getElementById('problem-container');
+    const problemResizer=document.getElementById('problem-resizer');
+    const centerArea=document.getElementById('center-area');
+    const problemListEl=document.getElementById('problem-list');
+    const problemContentEl=document.getElementById('problem-content');
+    const problemToggleBtn=document.getElementById('problem-toggle-btn');
+    const editorContainer=document.getElementById('editor-container');
+    const listToolbar=document.getElementById('list-toolbar');
+    const descToolbar=document.getElementById('desc-toolbar');
+    const toggleListBtn=document.getElementById('side-toggle-list');
+    const toggleDescBtn=document.getElementById('side-toggle-desc');
+    const toggleContainer=document.getElementById('side-panel-toggle-container');
+    const outputToggleBtn=document.getElementById('output-toggle-btn');
+    const outputWrapper=document.getElementById('output-container-wrapper');
+    const terminalResizer=document.getElementById('terminal-resizer');
+    const outputBackdrop=document.getElementById('output-backdrop');
+
+    var cppKeywords=["#include","iostream","cstdlib","iomanip","using","namespace","std","int","main","return","cout","endl","cin","vector","string","void","char","bool","float","double","if","else","for","while","do","switch","case","break","continue","struct","class","public","private","protected","true","false","const","auto","size_t","push_back","pop_back","length","size","begin","end","algorithm","cmath"];
+    var pythonKeywords=["print","import","from","def","return","if","elif","else","for","while","break","continue","pass","class","try","except","finally","with","as","lambda","True","False","None","and","or","not","is","in","global","range","len","input","int","str","list","dict"];
+
+    var javaKeywords=["public","private","protected","static","final","void","int","long","double","float","boolean","char","byte","short","String","class","interface","extends","implements","new","return","if","else","for","while","do","switch","case","break","continue","try","catch","finally","throw","throws","import","package","this","super","null","true","false","System","System.out.println","System.out.print","System.out.printf","Scanner","nextInt","nextLine","nextDouble","next","hasNext","Math","ArrayList","HashMap","HashSet","LinkedList","Arrays","Collections","StringBuilder","Integer","Long","Double","Character","Boolean","length","size","add","get","put","contains","main","args","java.util.*","java.util.Scanner"];
+
+    var LANG_INFO={
+        cpp:{label:'C++',badge:'C++',badgeClass:'bg-blue-600 text-sm',ext:'.cpp',main:'main.cpp',mode:'text/x-c++src',title:'C++',fav:['#4fd1ff','#7c8cff']},
+        python:{label:'Python 3',badge:'Py',badgeClass:'bg-yellow-500 text-sm',ext:'.py',main:'main.py',mode:'python',title:'Python',fav:['#ffd166','#ff9f5a']},
+        java:{label:'Java',badge:'Java',badgeClass:'bg-orange-600 text-[10px] tracking-tight',ext:'.java',main:'Main.java',mode:'text/x-java',title:'Java',fav:['#ffb36b','#f2555a']}
+    };
+    function langInfo(lang) { return LANG_INFO[lang||currentLang]||LANG_INFO.cpp; }
+    function isMainFileName(name) { return name==='main.cpp'||name==='main.py'||name==='Main.java'; }
+
+    function codeHint(editor) {
+        var cur=editor.getCursor(); var token=editor.getTokenAt(cur);
+        var word=token.string; var start=token.start; var end=cur.ch;
+        if (token.end>cur.ch) word=word.slice(0,cur.ch-token.start);
+        if (!/^[\w#]+$/.test(word)) {
+            var line=editor.getLine(cur.line); var i=cur.ch-1;
+            while(i>=0&&/[\w#]/.test(line.charAt(i))) i--;
+            start=i+1; word=line.slice(start,cur.ch);
+        }
+        if (!word) return;
+        var keywords=currentLang==='cpp'?cppKeywords:(currentLang==='java'?javaKeywords:pythonKeywords);
+        var list=keywords.filter(function(item){return item.startsWith(word);});
+        return { list:list, from:CodeMirror.Pos(cur.line,start), to:CodeMirror.Pos(cur.line,end) };
+    }
+
+    var isChangingProject=false;
+    var isChangingLang=false;
+
+    var editor=CodeMirror.fromTextArea(document.getElementById("code-editor"), {
+        mode: "text/x-c++src", theme: "cloudjudge", lineNumbers: true, matchBrackets: true, autoCloseBrackets: true, indentUnit: 4, tabSize: 4, lineWrapping: true,
+        highlightSelectionMatches: { showToken: /\w/, annotateScrollbar: true },
+        extraKeys: {
+            "Ctrl-Space": "autocomplete",
+            "Enter": function(cm) {
+                if (cm.getOption("disableInput") || isReorderMode) return CodeMirror.Pass;
+                var cursor=cm.getCursor(); var line=cm.getLine(cursor.line);
+                if (line.charAt(cursor.ch-1)==='{'&&line.charAt(cursor.ch)==='}') {
+                    cm.execCommand("newlineAndIndent"); cm.replaceSelection("\n","start"); var newCursor=cm.getCursor();
+                    cm.indentLine(newCursor.line,null,true); cm.indentLine(newCursor.line+1,null,true);
+                    cm.setCursor(newCursor.line,cm.getLine(newCursor.line).length); return;
+                } 
+                if (currentLang==='python'&&line.trim().endsWith(':')) { cm.execCommand("newlineAndIndent"); return; }
+                return CodeMirror.Pass; 
+            },
+            "Backspace": function(cm) {
+                if (cm.somethingSelected()||isReorderMode) return CodeMirror.Pass;
+                var cursor=cm.getCursor(); var line=cm.getLine(cursor.line); var beforeCursor=line.slice(0,cursor.ch);
+                if (/^\s+$/.test(beforeCursor)) {
+                    var indentUnit=cm.getOption("indentUnit"); var spacesToDelete=beforeCursor.length%indentUnit||indentUnit;
+                    if (beforeCursor.length>=spacesToDelete) {
+                        var from={line:cursor.line, ch:cursor.ch-spacesToDelete};
+                        var to={line:cursor.line, ch:cursor.ch};
+                        cm.replaceRange("",from,to); return;
+                    }
+                }
+                return CodeMirror.Pass; 
+            }
+        }
+    });
+
+
+    var selEdgeMarks=[];
+    var selEdgeRaf=0;
+    function updateSelectionEdges() {
+        selEdgeRaf=0;
+        selEdgeMarks.forEach(function(m){ m.clear(); });
+        selEdgeMarks=[];
+        if(!editor.somethingSelected()) return;
+        editor.getWrapperElement().style.setProperty('--cm-line-h',editor.defaultTextHeight()+'px');
+        editor.listSelections().forEach(function(r) {
+            const a=r.from(); const b=r.to();
+            if(a.line===b.line&&a.ch===b.ch) return;
+            const st=document.createElement('span'); st.className='sel-edge sel-edge-start';
+            const en=document.createElement('span'); en.className='sel-edge sel-edge-end';
+            selEdgeMarks.push(editor.setBookmark(a,{widget:st,insertLeft:true}));
+            selEdgeMarks.push(editor.setBookmark(b,{widget:en}));
+        });
+    }
+    editor.on("cursorActivity", function() {
+        if(!selEdgeRaf) selEdgeRaf=requestAnimationFrame(updateSelectionEdges);
+    });
+
+    editor.on("mousedown", function() { closeAllDropdowns(); });
+    editor.on("change", function() {
+        if (!isChangingProject && !isChangingLang && !isReorderMode) {
+            const project=projects[activeProjectIndex];
+            if(project && project.files && project.files[project.activeFileIndex]) {
+                project.files[project.activeFileIndex].code=editor.getValue();
+                if(typeof saveProjectsToStorage==='function') saveProjectsToStorage();
+            }
+        }
+    });
+    
+    // 這裡修復了關閉下拉選單時一併清空 .dropdown-open 狀態的邏輯
+    function closeAllDropdowns() {
+        document.querySelectorAll('.dropdown-container').forEach(el=>{ 
+            el.classList.remove('open'); 
+            el.querySelector('.dropdown-trigger')?.classList.remove('active'); 
+            const parentItem=el.closest('.problem-item');
+            if(parentItem) {
+                parentItem.style.zIndex='';
+                parentItem.classList.remove('dropdown-open');
+            }
+            const wrapper = el.closest('.folder-content-wrapper');
+            if (wrapper) wrapper.style.zIndex='';
+        });
+    }
+
+    editor.addOverlay({
+        token: function(stream) {
+            var word=stream.match(/^[a-zA-Z_]\w*/);
+            if (word&&currentLang==='java') {
+                var jw=word[0];
+                if (/^(if|else|for|while|do|switch|case|default|break|continue|return|try|catch|finally|throw|throws|new|import|package)$/.test(jw)) return "control";
+                if (/^(int|long|short|byte|char|boolean|float|double|void|var|final|static|public|private|protected|abstract|class|interface|enum|extends|implements|record|true|false|null|this|super)$/.test(jw)) return "keyword";
+                if (/^(String|System|Scanner|Math|Object|Integer|Long|Double|Float|Character|Boolean|StringBuilder|ArrayList|LinkedList|List|HashMap|TreeMap|Map|HashSet|TreeSet|Set|ArrayDeque|Deque|Queue|Stack|PriorityQueue|Arrays|Collections|Iterator|Exception|RuntimeException|BufferedReader|InputStreamReader|PrintWriter|out|in|err)$/.test(jw)) return "type";
+                if (stream.match(/^\s*\(/,false)) return "function-call";
+                return "variable";
+            }
+            if (word) {
+                var w=word[0];
+                if (/^(if|else|for|while|return|switch|case|break|continue|do|try|catch|finally|with|as|lambda|def|pass|elif|import|from|namespace|using)$/.test(w)) return "control";
+                if (/^(int|float|double|char|bool|void|auto|size_t|const|long|short|unsigned|signed|class|struct|public|private|protected|True|False|None)$/.test(w)) return "keyword";
+                if (/^(string|vector|map|set|queue|stack|deque|list|pair|iostream|iomanip|ifstream|ofstream|string_view|std|cin|cout|endl|print|input|len|range|dict)$/.test(w)) return "type";
+                if (stream.match(/^\s*\(/,false)) return "function-call";
+                return "variable";
+            }
+            stream.next(); return null;
+        }
+    });
+    editor.addOverlay({ token:function(stream){if(stream.sol()){if(stream.eatSpace())return "indent-guides";} stream.skipToEnd();return null;} });
+    CodeMirror.registerHelper("hint","clike",codeHint); CodeMirror.registerHelper("hint","python",codeHint); CodeMirror.registerHelper("hint","java",codeHint);
+</script>

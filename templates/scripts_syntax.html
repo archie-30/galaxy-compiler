@@ -1,0 +1,1198 @@
+<script>
+    var currentOutputView='terminal';
+    var sxData=null,sxDataLang=null,sxLoading=null,sxLoadingLang=null,sxRaw={},sxCats=[],sxCatMap={},sxEntries=[],sxEntryMap={},sxByCat={};
+    const SX_FILES={cpp:'/static/syntax_data.json?v=1',java:'/static/syntax_data_java.json?v=1',python:'/static/syntax_data_python.json?v=1'};
+    const SX_PLACEHOLDER={
+        cpp:'搜尋語法,例如 vector、排序、分割字串',
+        java:'搜尋語法,例如 ArrayList、排序、Scanner',
+        python:'搜尋語法,例如 list、排序、f-string'
+    };
+    var sxState={view:'home'},sxStack=[],sxScroll={},sxCursor=-1,sxSearchTimer=null,sxToastTimer=null,sxKeyMap={};
+    const sxEl={
+        root:document.getElementById('syntax-container'),
+        toggle:document.getElementById('out-view-toggle'),
+        tTerm:document.getElementById('out-toggle-terminal'),
+        tSyn:document.getElementById('out-toggle-syntax'),
+        search:document.getElementById('sx-search'),
+        input:document.getElementById('sx-search-input'),
+        count:document.getElementById('sx-search-count'),
+        back:document.getElementById('sx-back-btn'),
+        crumbs:document.getElementById('sx-crumbs'),
+        note:document.getElementById('sx-lang-note'),
+        view:document.getElementById('sx-view'),
+        toast:document.getElementById('sx-toast'),
+        toastText:document.getElementById('sx-toast-text')
+    };
+    const SX_ICON={
+        chev:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+        copy:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+        check:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+        newproj:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9 14h6"/></svg>',
+        note:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0-3.5 10.9V16h7v-2.1A6 6 0 0 0 12 3z"/><path d="M9.5 20h5"/></svg>',
+        sep:'<svg class="sx-crumb-sep" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>'
+    };
+    const SX_HINTS={
+        cpp:['vector','sort','map','getline','分割字串','迴圈','四捨五入','排序','指標','lambda'],
+        java:['ArrayList','Scanner','HashMap','printf','分割字串','迴圈','四捨五入','排序','StringBuilder','lambda'],
+        python:['list','input','dict','f-string','分割字串','迴圈','四捨五入','排序','切片','lambda']
+    };
+
+    function sxEsc(s) {
+        return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+    function sxRich(s) {
+        const parts=String(s).split('`');
+        let html='';
+        for (let i=0;i<parts.length;i++){
+            html+=i%2?'<code>'+sxEsc(parts[i])+'</code>':sxEsc(parts[i]);
+        }
+        return html;
+    }
+    function sxNorm(s) {
+        return String(s).toLowerCase().replace(/\s+/g,'');
+    }
+    function sxTone(cat) {
+        return (cat&&cat.color)||'#555b64';
+    }
+    function sxGlyph(cat) {
+        return '<span class="sx-glyph" style="--tone:'+sxTone(cat)+'">'+sxEsc(cat.glyph)+'</span>';
+    }
+    function sxIsCode(name) {
+        return /^[\x00-\x7f]+$/.test(name);
+    }
+
+    function switchOutputView(view) {
+        if (view!=='terminal'&&view!=='syntax') return;
+        if (view===currentOutputView) return;
+        currentOutputView=view;
+        const isSx=view==='syntax';
+        outputWrapper.classList.toggle('view-syntax',isSx);
+        sxEl.toggle.classList.toggle('show-syntax',isSx);
+        sxEl.tTerm.classList.toggle('active',!isSx);
+        sxEl.tSyn.classList.toggle('active',isSx);
+        const show=isSx?sxEl.root:terminalContainer;
+        const hide=isSx?terminalContainer:sxEl.root;
+        hide.classList.add('hidden');
+        show.classList.remove('hidden','sx-pane-in-right','sx-pane-in-left');
+        void show.offsetWidth;
+        show.classList.add(isSx?'sx-pane-in-right':'sx-pane-in-left');
+        document.body.classList.toggle('sx-ghost-caret',isSx);
+        sxResizePanel(isSx);
+        sxPin();
+        if (isSx){
+            sxSyncLang();
+            sxEnsureData().then(function(ok){
+                if (ok&&currentOutputView==='syntax'&&!window.matchMedia('(pointer:coarse)').matches) sxFocus(sxEl.input);
+            });
+        }
+        else if (typeof focusInput==='function') focusInput();
+    }
+    function toggleOutputView() {
+        switchOutputView(currentOutputView==='terminal'?'syntax':'terminal');
+    }
+
+    function sxFlexPct(px) {
+        const cw=centerArea.clientWidth;
+        return cw?'0 0 '+Math.min(70,px/cw*100).toFixed(2)+'%':'';
+    }
+    function sxResizePanel(toSyntax) {
+        if (currentOutputMode==='popup'||currentLayout!=='right'||window.innerWidth<=1024) return;
+        const docked=outputWrapper.classList.contains('output-docked-open');
+        const ds=outputWrapper.dataset;
+        if (toSyntax){
+            ds.termFlex=docked?outputWrapper.style.flex:(ds.lastFlex||'');
+            let flex=ds.sxFlex||'';
+            if (!flex){
+                const target=Math.round(window.innerWidth*0.25);
+                const cur=docked?outputWrapper.getBoundingClientRect().width:0;
+                if (docked&&cur>=target) flex=outputWrapper.style.flex;
+                else flex=sxFlexPct(target);
+            }
+            if (!flex) return;
+            ds.sxSet=flex;
+            ds.lastFlex=flex;
+            if (docked) outputWrapper.style.flex=flex;
+        }
+        else{
+            if (ds.termFlex===undefined) return;
+            const now=docked?outputWrapper.style.flex:ds.lastFlex;
+            if (now&&now!==ds.sxSet&&!now.includes('0 0 0')) ds.sxFlex=now;
+            let flex=ds.termFlex;
+            if (!flex||flex.includes('0 0 0')) flex='0 0 30%';
+            ds.lastFlex=flex;
+            if (docked) outputWrapper.style.flex=flex;
+            delete ds.termFlex;
+        }
+        if (docked&&typeof editor!=='undefined'){
+            setTimeout(function(){ editor.refresh(); },60);
+            setTimeout(function(){ editor.refresh(); },420);
+        }
+    }
+    function sxPin() {
+        let n=sxEl.root.parentElement;
+        while (n){
+            if (n.scrollTop) n.scrollTop=0;
+            if (n.scrollLeft) n.scrollLeft=0;
+            n=n.parentElement;
+        }
+        if (document.scrollingElement){
+            document.scrollingElement.scrollTop=0;
+            document.scrollingElement.scrollLeft=0;
+        }
+    }
+    function sxFocus(el) {
+        if (!el) return;
+        el.focus({preventScroll:true});
+        sxPin();
+    }
+
+    function sxResetNav() {
+        sxState={view:'home'};
+        sxStack=[];
+        sxScroll={};
+        sxCursor=-1;
+        sxEl.input.value='';
+        sxEl.search.classList.remove('has-value');
+        sxEl.count.textContent='';
+    }
+    function sxSyncLang() {
+        const has=!!SX_FILES[currentLang];
+        const noteText=sxEl.note.querySelector('p');
+        if (noteText&&!has) noteText.textContent='目前語言是 '+langInfo(currentLang).title+',還沒有對應的語法庫。';
+        sxEl.note.classList.toggle('show',!has);
+        sxEl.root.querySelectorAll('[data-icon="newproj"]').forEach(function(b){ b.disabled=!has; });
+        sxEl.input.placeholder=SX_PLACEHOLDER[currentLang]||SX_PLACEHOLDER.cpp;
+        if (sxData&&sxDataLang!==currentLang){
+            sxData=null;
+            sxResetNav();
+            if (currentOutputView==='syntax') sxEnsureData();
+        }
+    }
+
+    function sxEnsureData() {
+        const lang=currentLang;
+        if (sxData&&sxDataLang===lang) return Promise.resolve(true);
+        if (sxLoading&&sxLoadingLang===lang) return sxLoading;
+        const url=SX_FILES[lang];
+        if (!url) return Promise.resolve(false);
+        if (sxRaw[lang]){
+            sxIndex(sxRaw[lang],lang);
+            sxRender('fade');
+            return Promise.resolve(true);
+        }
+        sxEl.view.innerHTML='<div class="sx-state sx-enter-fade"><div class="cl-bounce"><i></i><i></i><i></i></div><p>載入 '+sxEsc(langInfo(lang).title)+' 語法庫</p></div>';
+        sxEl.crumbs.innerHTML='';
+        sxLoadingLang=lang;
+        const job=fetch(url).then(function(r){
+            if (!r.ok) throw new Error('HTTP '+r.status);
+            return r.json();
+        }).then(function(d){
+            sxRaw[lang]=d;
+            if (sxLoading===job) sxLoading=null;
+            if (currentLang!==lang) return false;
+            sxIndex(d,lang);
+            sxRender('fade');
+            return true;
+        }).catch(function(err){
+            if (sxLoading===job) sxLoading=null;
+            if (currentLang!==lang) return false;
+            const file=url.split('?')[0];
+            sxEl.view.innerHTML='<div class="sx-state sx-enter-fade"><div class="sx-empty-mark">{ ! }</div><h4>無法載入語法庫</h4><p>讀取 '+sxEsc(file)+' 失敗('+sxEsc(err.message)+')。請確認 static 資料夾和 server.py 放在同一層後重試。</p><button type="button" class="sx-chip-btn" onclick="sxRetry()">重新載入</button></div>';
+            return false;
+        });
+        sxLoading=job;
+        return job;
+    }
+    function sxRetry() {
+        sxEnsureData();
+    }
+    function sxIndex(d,lang) {
+        sxData=d;
+        sxDataLang=lang;
+        sxCats=d.categories;
+        sxEntries=d.entries;
+        sxCatMap={};
+        sxByCat={};
+        sxEntryMap={};
+        sxKeyMap={};
+        sxCats.forEach(function(c,i){ c.idx=i; sxCatMap[c.id]=c; sxByCat[c.id]=[]; c._n=sxNorm(c.name); });
+        sxEntries.forEach(function(e){
+            const list=sxByCat[e.cat];
+            if (!list) return;
+            e.pos=list.length;
+            list.push(e);
+            sxEntryMap[e.id]=e;
+            e._name=sxNorm(e.name);
+            e._tags=(e.tags||[]).map(sxNorm);
+            e._text=sxNorm((e.summary||'')+' '+(e.desc||'')+' '+(e.header||''));
+        });
+        sxEntries.forEach(function(e){
+            e.name.split('/').forEach(function(part){
+                const k=part.trim().toLowerCase();
+                if (k&&/^[\x20-\x7e]+$/.test(k)&&!sxKeyMap[k]) sxKeyMap[k]=e.id;
+            });
+        });
+        sxEntries.forEach(function(e){
+            const m=/^[#a-z_][\w+]*/i.exec(e.name);
+            if (m&&!sxKeyMap[m[0].toLowerCase()]) sxKeyMap[m[0].toLowerCase()]=e.id;
+        });
+    }
+    function sxRelated(e) {
+        const score={};
+        const add=function(id,v){ if (id&&id!==e.id) score[id]=(score[id]||0)+v; };
+        const text=(e.desc||'')+'`'+(e.note||'');
+        const segs=text.split('`').filter(function(x,i){ return i%2===1; });
+        segs.forEach(function(seg){
+            add(sxKeyMap[seg.trim().toLowerCase()],4);
+            (seg.match(/[#A-Za-z_]\w*/g)||[]).forEach(function(w){ add(sxKeyMap[w.toLowerCase()],3); });
+        });
+        const mine=new Set(e._tags);
+        sxEntries.forEach(function(o){
+            if (o.id===e.id) return;
+            let n=0;
+            o._tags.forEach(function(t){ if (mine.has(t)) n++; });
+            if (n) add(o.id,n*2);
+        });
+        return Object.keys(score).filter(function(id){ return score[id]>=4; }).sort(function(a,b){ return score[b]-score[a]||sxEntryMap[a].pos-sxEntryMap[b].pos; }).slice(0,6).map(function(id){ return sxEntryMap[id]; });
+    }
+
+    function sxStateKey(st) {
+        if (st.view==='cat') return 'cat:'+st.cat;
+        if (st.view==='entry') return 'entry:'+st.entry;
+        if (st.view==='search') return 'search';
+        return 'home';
+    }
+    function sxSaveScroll() {
+        sxScroll[sxStateKey(sxState)]=sxEl.view.scrollTop;
+    }
+    function sxGo(st,dir) {
+        if (!sxData) return;
+        sxSaveScroll();
+        if (dir!=='replace') sxStack.push(sxState);
+        sxState=st;
+        if (st.view==='entry') sxScroll[sxStateKey(st)]=0;
+        if (st.view==='cat'&&dir==='fwd') sxScroll[sxStateKey(st)]=0;
+        sxRender(dir==='fwd'?'fwd':'fade');
+    }
+    function syntaxBack() {
+        if (!sxData) return;
+        sxSaveScroll();
+        let prev=sxStack.pop();
+        if (!prev){
+            if (sxState.view==='entry') prev={view:'cat',cat:sxEntryMap[sxState.entry].cat};
+            else if (sxState.view==='home') return;
+            else prev={view:'home'};
+        }
+        sxState=prev;
+        if (prev.view==='search'){
+            sxEl.input.value=prev.query;
+        }
+        else if (sxEl.input.value) sxEl.input.value='';
+        sxRender('back');
+    }
+    function sxGoHome() {
+        sxSaveScroll();
+        sxStack=[];
+        sxEl.input.value='';
+        sxState={view:'home'};
+        sxRender('back');
+    }
+    function sxOpenCat(id,el) {
+        if (!sxCatMap[id]) return;
+        if (el) el.classList.add('is-cursor');
+        if (sxState.view==='cat'&&sxState.cat===id) return;
+        if (sxState.view==='entry'&&sxEntryMap[sxState.entry].cat===id){
+            syntaxBackTo({view:'cat',cat:id});
+            return;
+        }
+        sxGo({view:'cat',cat:id},'fwd');
+    }
+    function syntaxBackTo(st) {
+        sxSaveScroll();
+        sxState=st;
+        if (sxEl.input.value&&st.view!=='search') sxEl.input.value='';
+        sxRender('back');
+    }
+    function sxOpenEntry(id,el) {
+        if (!sxEntryMap[id]) return;
+        if (sxState.view==='entry'&&sxState.entry===id) return;
+        if (el) el.classList.add('is-cursor');
+        sxGo({view:'entry',entry:id},'fwd');
+    }
+    function sxRender(anim) {
+        const st=sxState;
+        let html='';
+        sxCursor=-1;
+        if (st.view==='home') html=sxHomeHTML(anim==='fade');
+        else if (st.view==='cat') html=sxCatHTML(st.cat);
+        else if (st.view==='entry') html=sxEntryHTML(st.entry);
+        else if (st.view==='search') html=sxSearchHTML(st.query);
+        const box=document.createElement('div');
+        box.innerHTML=html;
+        const neu=box.firstElementChild;
+        if (st.view==='search'&&anim===null) sxMorphList(neu);
+        else sxSwap(neu,anim,sxScroll[sxStateKey(st)]||0);
+        if (st.view==='entry') sxHighlightBlocks();
+        sxEl.search.classList.toggle('has-value',!!sxEl.input.value);
+        sxEl.back.disabled=st.view==='home';
+        sxRenderCrumbs();
+        sxSyncLang();
+        sxPin();
+    }
+
+    function sxMorphList(neu) {
+        const view=sxEl.view;
+        const wrap=view.parentElement;
+        const old=view.firstElementChild;
+        const oldList=old&&old.querySelector('.sx-list');
+        const newList=neu&&neu.querySelector('.sx-list');
+        const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (!oldList||!newList||reduce||!view.animate){
+            sxSwap(neu,old&&!reduce?'fade':null,0);
+            return;
+        }
+        wrap.querySelectorAll('.sx-ghost').forEach(function(g){ g.remove(); });
+        const ease='cubic-bezier(0.22, 1, 0.36, 1)';
+        const wr=wrap.getBoundingClientRect();
+        const prev={};
+        oldList.querySelectorAll('.sx-row').forEach(function(r){ prev[r.dataset.id]={rect:r.getBoundingClientRect(),el:r}; });
+        view.innerHTML='';
+        view.appendChild(neu);
+        view.scrollTop=0;
+        let k=0;
+        neu.querySelectorAll('.sx-row').forEach(function(r){
+            const nr=r.getBoundingClientRect();
+            if (nr.top>wr.bottom) return;
+            const p=prev[r.dataset.id];
+            if (p){
+                delete prev[r.dataset.id];
+                const dy=p.rect.top-nr.top;
+                if (Math.abs(dy)>0.5) r.animate([{transform:'translateY('+dy+'px)'},{transform:'translateY(0)'}],{duration:340,easing:ease});
+            }
+            else{
+                r.animate([{opacity:0,transform:'translateY(10px) scale(0.985)'},{opacity:1,transform:'translateY(0) scale(1)'}],{duration:300,delay:Math.min(k++,8)*22,easing:ease,fill:'backwards'});
+            }
+        });
+        const ghost=document.createElement('div');
+        ghost.className='sx-ghost';
+        Object.keys(prev).forEach(function(id){
+            const p=prev[id];
+            if (p.rect.bottom<wr.top||p.rect.top>wr.bottom) return;
+            const c=p.el.cloneNode(true);
+            c.classList.remove('is-cursor');
+            c.style.position='absolute';
+            c.style.left=(p.rect.left-wr.left)+'px';
+            c.style.top=(p.rect.top-wr.top)+'px';
+            c.style.width=p.rect.width+'px';
+            c.style.margin='0';
+            ghost.appendChild(c);
+            c.animate([{opacity:1,transform:'translateX(0)'},{opacity:0,transform:'translateX(-14px)'}],{duration:200,easing:'ease-out',fill:'forwards'});
+        });
+        if (ghost.children.length){
+            wrap.appendChild(ghost);
+            setTimeout(function(){ ghost.remove(); },210);
+        }
+    }
+
+    function sxSwap(neu,anim,scroll) {
+        const view=sxEl.view;
+        const wrap=view.parentElement;
+        wrap.querySelectorAll('.sx-ghost').forEach(function(g){ g.remove(); });
+        view.getAnimations().forEach(function(a){ a.cancel(); });
+        const old=view.firstElementChild;
+        const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const oldTop=view.scrollTop;
+        view.innerHTML='';
+        if (neu) view.appendChild(neu);
+        view.scrollTop=scroll;
+        if (!anim||!old||reduce||!view.animate) return;
+        const ease='cubic-bezier(0.16, 1, 0.3, 1)';
+        const ghost=document.createElement('div');
+        ghost.className='sx-ghost';
+        old.style.transform='translateY('+(-oldTop)+'px)';
+        const layer=document.createElement('div');
+        layer.appendChild(old);
+        ghost.appendChild(layer);
+        wrap.appendChild(ghost);
+        if (anim==='fade'){
+            layer.animate([{opacity:1},{opacity:0}],{duration:150,easing:'ease-out',fill:'forwards'});
+            view.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'translateY(0)'}],{duration:300,easing:ease});
+            setTimeout(function(){ ghost.remove(); },160);
+            return;
+        }
+        const d=anim==='fwd'?1:-1;
+        const slide={duration:440,easing:'cubic-bezier(0.32, 0.72, 0, 1)'};
+        layer.animate([{transform:'translateX(0)'},{transform:'translateX('+(-d*100)+'%)'}],Object.assign({fill:'forwards'},slide));
+        view.animate([{transform:'translateX('+(d*100)+'%)'},{transform:'translateX(0)'}],slide);
+        setTimeout(function(){ ghost.remove(); },450);
+    }
+
+    function sxRenderCrumbs() {
+        const st=sxState;
+        let items=[];
+        if (st.view==='search'){
+            items.push({t:'全部分類',fn:'sxGoHome()'});
+            items.push({t:'搜尋「'+st.query+'」'});
+        }
+        else{
+            items.push({t:'全部分類',fn:'sxGoHome()'});
+            let cat=null,e=null;
+            if (st.view==='cat') cat=sxCatMap[st.cat];
+            if (st.view==='entry'){ e=sxEntryMap[st.entry]; cat=sxCatMap[e.cat]; }
+            if (cat) items.push({t:cat.name,fn:e?"sxOpenCat('"+cat.id+"')":null});
+            if (e) items.push({t:e.name,code:sxIsCode(e.name)});
+        }
+        const sig=st.view+'|'+items.length+'|'+items.slice(0,-1).map(function(it){ return it.t; }).join('>');
+        const lastEl=sxEl.crumbs.querySelector('.sx-crumb.is-last');
+        if (st.view==='search'&&sxEl.crumbs.dataset.sig===sig&&lastEl){
+            const t=items[items.length-1].t;
+            lastEl.textContent=t;
+            lastEl.title=t;
+            return;
+        }
+        sxEl.crumbs.dataset.sig=sig;
+        let html='';
+        items.forEach(function(it,i){
+            const last=i===items.length-1;
+            if (i) html+=SX_ICON.sep.replace('class="sx-crumb-sep"','class="sx-crumb-sep" style="animation-delay:'+(i*40)+'ms"');
+            html+='<span class="sx-crumb'+(last?' is-last':'')+(it.code?' is-code':'')+'" style="animation-delay:'+(i*40)+'ms"'+(!last&&it.fn?' onclick="'+it.fn+'"':'')+' title="'+sxEsc(it.t)+'">'+sxEsc(it.t)+'</span>';
+        });
+        sxEl.crumbs.innerHTML=html;
+    }
+
+    function sxHomeHTML(stagger) {
+        let html='<div><div class="sx-cat-grid">';
+        sxCats.forEach(function(c,i){
+            html+='<button type="button" class="sx-cat-card'+(stagger?' sx-stagger':'')+'" data-cat="'+c.id+'" style="--i:'+i+';--tone:'+sxTone(c)+'" onclick="sxOpenCat(\''+c.id+'\',this)" title="'+sxEsc(c.desc)+'"><span class="sx-card-light"></span>'+sxGlyph(c)+'<span class="sx-cat-text"><span class="sx-cat-name">'+sxEsc(c.name)+'</span><span class="sx-cat-count">'+sxByCat[c.id].length+' 條</span></span></button>';
+        });
+        return html+'</div></div>';
+    }
+
+    function sxRowHTML(e,idx,opt) {
+        opt=opt||{};
+        const cat=sxCatMap[e.cat];
+        const name=opt.mark?sxMark(e.name,opt.mark):sxEsc(e.name);
+        const sum=opt.mark?sxMark(e.summary,opt.mark):sxEsc(e.summary);
+        let lead=opt.showCat?sxGlyph(cat):'<span class="sx-row-idx">'+idx+'</span>';
+        let tail=opt.showCat?'<span class="sx-row-cat">'+sxEsc(cat.name)+'</span>':'';
+        return '<div class="sx-row" data-id="'+e.id+'" onclick="sxOpenEntry(\''+e.id+'\',this)">'+lead+'<span class="sx-row-main"><span class="sx-row-name">'+name+'</span><span class="sx-row-sum">'+sum+'</span></span>'+tail+'<span class="sx-row-chev">'+SX_ICON.chev+'</span></div>';
+    }
+
+    function sxCatHTML(id) {
+        const c=sxCatMap[id];
+        const list=sxByCat[id];
+        let html='<div><div class="sx-cat-head" style="--tone:'+sxTone(c)+'">'+sxGlyph(c)+'<div><h3>'+sxEsc(c.name)+'</h3><p>'+sxEsc(c.desc)+'</p></div></div><div class="sx-list">';
+        let group=null;
+        list.forEach(function(e,i){
+            if (e.group&&e.group!==group){
+                group=e.group;
+                html+='<div class="sx-group-label">'+sxEsc(group)+'</div>';
+            }
+            html+=sxRowHTML(e,i+1);
+        });
+        return html+'</div></div>';
+    }
+
+    function sxEntryHTML(id) {
+        const e=sxEntryMap[id];
+        const c=sxCatMap[e.cat];
+        let meta='<span class="sx-tag is-cat" onclick="sxOpenCat(\''+c.id+'\')"><i></i>'+sxEsc(c.name)+'</span>';
+        if (e.header) meta+='<span class="sx-tag">'+sxEsc(e.header)+'</span>';
+        if (e.std) meta+='<span class="sx-tag is-std">'+sxEsc(e.std)+'</span>';
+        if (e.group) meta+='<span class="sx-tag">'+sxEsc(e.group)+'</span>';
+        let html='<div><article class="sx-entry" style="--tone:'+sxTone(c)+'">';
+        html+='<div class="sx-entry-top"><div class="sx-meta">'+meta+'</div>';
+        html+='<h2>'+sxEsc(e.name)+'</h2>';
+        html+='<p class="sx-summary">'+sxEsc(e.summary)+'</p></div>';
+        html+='<section class="sx-sec"><h5 class="sx-sec-title">解說</h5><p class="sx-desc">'+sxRich(e.desc)+'</p></section>';
+        if (e.usage&&e.usage.length){
+            html+='<section class="sx-sec"><h5 class="sx-sec-title">用法</h5><div class="sx-usage">';
+            e.usage.forEach(function(u,k){ html+='<div class="sx-use"><pre class="sx-use-code cm-s-cloudjudge" data-use="'+k+'"></pre><p>'+sxRich(u[1])+'</p></div>'; });
+            html+='</div></section>';
+        }
+        html+='<section class="sx-sec"><h5 class="sx-sec-title">範例</h5>';
+        html+='<div class="sx-block"><div class="sx-block-head"><div class="sx-block-title"><b>程式碼</b><span>'+sxEsc(langInfo().main)+'</span></div><div class="sx-block-actions">';
+        html+='<button type="button" class="out-tool-btn" data-icon="copy" onclick="sxCopy(this)" title="Copy Code">'+SX_ICON.copy+'<span>複製</span></button>';
+        html+='<button type="button" class="out-tool-btn" data-icon="newproj" onclick="sxNewProject(this)" title="Open in New Project">'+SX_ICON.newproj+'<span>開新專案</span></button>';
+        html+='</div></div><div class="sx-code"><div class="sx-gutter" aria-hidden="true"></div><pre class="sx-pre cm-s-cloudjudge" data-code-for="'+e.id+'"></pre></div></div>';
+        if (e.inp) html+='<div class="sx-block"><div class="sx-block-head"><div class="sx-block-title"><b>輸入</b><span>stdin</span></div></div><pre class="sx-io is-input">'+sxEsc(e.inp)+'</pre></div>';
+        if (e.out!==undefined&&e.out!==null) html+='<div class="sx-block"><div class="sx-block-head"><div class="sx-block-title"><b>輸出</b><span>stdout</span></div></div><pre class="sx-io">'+(e.out?sxEsc(e.out.replace(/\n$/,'')):'<span class="sx-io-empty">沒有輸出</span>')+'</pre></div>';
+        else html+='<div class="sx-block"><div class="sx-block-head"><div class="sx-block-title"><b>輸出</b><span>stdout</span></div></div><pre class="sx-io"><span class="sx-io-empty">每次執行結果不同,實際執行看看吧</span></pre></div>';
+        if (e.note) html+='<div class="sx-note">'+SX_ICON.note+'<div>'+sxRich(e.note)+'</div></div>';
+        html+='</section>';
+        const rel=sxRelated(e);
+        if (rel.length){
+            html+='<section class="sx-sec sx-xref"><h5 class="sx-sec-title">相關語法</h5>';
+            rel.forEach(function(r){ html+=sxRowHTML(r,0,{showCat:true}); });
+            html+='</section>';
+        }
+        if (e.tags&&e.tags.length){
+            html+='<section class="sx-sec sx-xref"><h5 class="sx-sec-title">關鍵字</h5><div class="sx-keywords">';
+            e.tags.forEach(function(t){ html+='<button type="button" class="sx-chip-btn" data-q="'+sxEsc(t)+'" onclick="sxUseHint(this.dataset.q)">'+sxEsc(t)+'</button>'; });
+            html+='</div></section>';
+        }
+        html+='</article></div>';
+        return html;
+    }
+
+    function sxOverlayClass(line) {
+        const cls=new Array(line.length).fill('');
+        let i=0;
+        const lead=/^\s+/.exec(line);
+        if (lead){
+            for (let k=0;k<lead[0].length;k++) cls[k]='indent-guides';
+            i=lead[0].length;
+        }
+        while (i<line.length){
+            const m=/^[a-zA-Z_]\w*/.exec(line.slice(i));
+            if (m&&currentLang==='java'){
+                const w=m[0];
+                let c;
+                if (/^(if|else|for|while|do|switch|case|default|break|continue|return|try|catch|finally|throw|throws|new|import|package)$/.test(w)) c='control';
+                else if (/^(int|long|short|byte|char|boolean|float|double|void|var|final|static|public|private|protected|abstract|class|interface|enum|extends|implements|record|true|false|null|this|super)$/.test(w)) c='keyword';
+                else if (/^(String|System|Scanner|Math|Object|Integer|Long|Double|Float|Character|Boolean|StringBuilder|ArrayList|LinkedList|List|HashMap|TreeMap|Map|HashSet|TreeSet|Set|ArrayDeque|Deque|Queue|Stack|PriorityQueue|Arrays|Collections|Iterator|Exception|RuntimeException|BufferedReader|InputStreamReader|PrintWriter|out|in|err)$/.test(w)) c='type';
+                else if (/^\s*\(/.test(line.slice(i+w.length))) c='function-call';
+                else c='variable';
+                for (let k=0;k<w.length;k++) cls[i+k]=cls[i+k]?cls[i+k]+' '+c:c;
+                i+=w.length;
+            }
+            else if (m){
+                const w=m[0];
+                let c;
+                if (/^(if|else|for|while|return|switch|case|break|continue|do|try|catch|finally|with|as|lambda|def|pass|elif|import|from|namespace|using)$/.test(w)) c='control';
+                else if (/^(int|float|double|char|bool|void|auto|size_t|const|long|short|unsigned|signed|class|struct|public|private|protected|True|False|None)$/.test(w)) c='keyword';
+                else if (/^(string|vector|map|set|queue|stack|deque|list|pair|iostream|iomanip|ifstream|ofstream|string_view|std|cin|cout|endl|print|input|len|range|dict)$/.test(w)) c='type';
+                else if (/^\s*\(/.test(line.slice(i+w.length))) c='function-call';
+                else c='variable';
+                for (let k=0;k<w.length;k++) cls[i+k]=cls[i+k]?cls[i+k]+' '+c:c;
+                i+=w.length;
+            }
+            else i++;
+        }
+        return cls;
+    }
+    function sxCodeHTML(code) {
+        const lines=code.split('\n');
+        const modeCls=lines.map(function(l){ return new Array(l.length).fill(''); });
+        if (window.CodeMirror&&CodeMirror.runMode){
+            try{
+                let ln=0,col=0;
+                CodeMirror.runMode(code,langInfo().mode,function(text,style){
+                    if (text==='\n'){ ln++; col=0; return; }
+                    if (style&&modeCls[ln]){
+                        for (let k=0;k<text.length;k++) modeCls[ln][col+k]=style;
+                    }
+                    col+=text.length;
+                });
+            }
+            catch(_){}
+        }
+        let html='';
+        lines.forEach(function(line,li){
+            const ov=sxOverlayClass(line);
+            let out='',buf='',cur=null;
+            const flush=function(){
+                if (!buf) return;
+                if (cur) out+='<span class="'+cur.split(' ').filter(Boolean).map(function(s){ return 'cm-'+s; }).join(' ')+'">'+sxEsc(buf)+'</span>';
+                else out+=sxEsc(buf);
+                buf='';
+            };
+            for (let k=0;k<line.length;k++){
+                const c=((modeCls[li][k]||'')+' '+(ov[k]||'')).trim();
+                if (c!==cur){ flush(); cur=c; }
+                buf+=line[k];
+            }
+            flush();
+            html+='<span class="sx-line">'+(out||' ')+'</span>';
+        });
+        return html;
+    }
+    function sxHighlightBlocks() {
+        const cur=sxState.view==='entry'?sxEntryMap[sxState.entry]:null;
+        if (cur&&cur.usage){
+            sxEl.view.querySelectorAll('pre[data-use]').forEach(function(pre){
+                const u=cur.usage[+pre.dataset.use];
+                if (u) pre.innerHTML=sxCodeHTML(u[0]);
+            });
+        }
+        sxEl.view.querySelectorAll('pre[data-code-for]').forEach(function(pre){
+            const e=sxEntryMap[pre.dataset.codeFor];
+            if (!e) return;
+            pre.innerHTML=sxCodeHTML(e.code);
+            const gut=pre.previousElementSibling;
+            if (gut){
+                let g='';
+                const n=e.code.split('\n').length;
+                for (let i=1;i<=n;i++) g+='<span>'+i+'</span>';
+                gut.innerHTML=g;
+                pre.addEventListener('mouseover',function(ev){
+                    const ln=ev.target.closest('.sx-line');
+                    gut.querySelectorAll('.is-hover').forEach(function(x){ x.classList.remove('is-hover'); });
+                    if (ln){
+                        const k=Array.prototype.indexOf.call(pre.children,ln);
+                        if (gut.children[k]) gut.children[k].classList.add('is-hover');
+                    }
+                });
+                pre.addEventListener('mouseleave',function(){
+                    gut.querySelectorAll('.is-hover').forEach(function(x){ x.classList.remove('is-hover'); });
+                });
+            }
+        });
+    }
+
+    function sxTokens(q) {
+        return q.toLowerCase().split(/\s+/).filter(Boolean);
+    }
+    function sxScore(e,tokens) {
+        let total=0;
+        for (let i=0;i<tokens.length;i++){
+            const t=sxNorm(tokens[i]);
+            let best=0;
+            if (e._name===t) best=100;
+            else if (e._name.startsWith(t)) best=70;
+            else if (e._name.includes(t)) best=50;
+            for (let j=0;j<e._tags.length;j++){
+                const g=e._tags[j];
+                if (g===t) best=Math.max(best,60);
+                else if (g.startsWith(t)) best=Math.max(best,40);
+                else if (g.includes(t)) best=Math.max(best,25);
+            }
+            if (!best&&sxCatMap[e.cat]._n.includes(t)) best=15;
+            if (!best&&e._text.includes(t)) best=10;
+            if (!best) return 0;
+            total+=best;
+        }
+        return total;
+    }
+    function sxSearch(q) {
+        const tokens=sxTokens(q);
+        if (!tokens.length) return [];
+        const res=[];
+        sxEntries.forEach(function(e,i){
+            const s=sxScore(e,tokens);
+            if (s) res.push({e:e,s:s,i:i});
+        });
+        res.sort(function(a,b){ return b.s-a.s||a.i-b.i; });
+        return res;
+    }
+    function sxMark(text,tokens) {
+        const pats=tokens.map(function(t){ return t.replace(/[.*+?^$()|[\]\\\/{}]/g,'\\$&'); }).filter(Boolean);
+        if (!pats.length) return sxEsc(text);
+        const re=new RegExp('('+pats.join('|')+')','gi');
+        return String(text).split(re).map(function(p,i){ return i%2?'<mark>'+sxEsc(p)+'</mark>':sxEsc(p); }).join('');
+    }
+    function sxSearchHTML(q) {
+        const res=sxSearch(q);
+        sxState.hits=res;
+        const cnt=res.length+' 筆';
+        if (sxEl.count.textContent!==cnt){
+            sxEl.count.textContent=cnt;
+            if (sxEl.count.animate) sxEl.count.animate([{opacity:0,transform:'translateY(5px)'},{opacity:1,transform:'translateY(0)'}],{duration:240,easing:'cubic-bezier(0.22, 1, 0.36, 1)'});
+        }
+        if (!res.length){
+            let chips='';
+            (SX_HINTS[currentLang]||SX_HINTS.cpp).forEach(function(h){ chips+='<button type="button" class="sx-chip-btn" onclick="sxUseHint(\''+h+'\')">'+sxEsc(h)+'</button>'; });
+            return '<div><div class="sx-empty"><div class="sx-empty-mark">{ ? }</div><h4>找不到「'+sxEsc(q)+'」相關的語法</h4><p>換個關鍵字試試,英文函式名稱或中文描述都可以,多個關鍵字用空白分開。</p><div class="sx-empty-hints">'+chips+'</div></div></div>';
+        }
+        const tokens=sxTokens(q);
+        let html='<div><div class="sx-list">';
+        res.slice(0,80).forEach(function(r,i){ html+=sxRowHTML(r.e,i+1,{showCat:true,mark:tokens}); });
+        if (res.length>80) html+='<div class="sx-group-label">還有 '+(res.length-80)+' 筆,請輸入更精確的關鍵字</div>';
+        return html+'</div></div>';
+    }
+    function sxUpdateSearch(q) {
+        const view=sxEl.view;
+        const wrap=view.parentElement;
+        const wr=wrap.getBoundingClientRect();
+        const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches||!view.animate;
+        const ease='cubic-bezier(0.16, 1, 0.3, 1)';
+        const old={};
+        view.querySelectorAll('.sx-row[data-id]').forEach(function(r){ old[r.dataset.id]={el:r,rect:r.getBoundingClientRect()}; });
+        const hadEmpty=!!view.querySelector('.sx-empty');
+        const prevCount=sxEl.count.textContent;
+        sxState.query=q;
+        sxScroll.search=0;
+        sxCursor=-1;
+        const box=document.createElement('div');
+        box.innerHTML=sxSearchHTML(q);
+        const neu=box.firstElementChild;
+        wrap.querySelectorAll('.sx-ghost').forEach(function(g){ g.remove(); });
+        view.getAnimations().forEach(function(a){ a.cancel(); });
+        view.innerHTML='';
+        view.appendChild(neu);
+        view.scrollTop=0;
+        const last=sxEl.crumbs.querySelector('.sx-crumb.is-last');
+        if (last){ last.textContent='搜尋「'+q+'」'; last.title=last.textContent; }
+        sxEl.search.classList.toggle('has-value',!!sxEl.input.value);
+        if (!reduce){
+            if (sxEl.count.textContent!==prevCount) sxEl.count.animate([{opacity:0,transform:'translateY(5px)'},{opacity:1,transform:'translateY(0)'}],{duration:260,easing:ease});
+            const seen={};
+            let k=0;
+            neu.querySelectorAll('.sx-row[data-id]').forEach(function(r){
+                const o=old[r.dataset.id];
+                seen[r.dataset.id]=1;
+                if (o){
+                    const dy=o.rect.top-r.getBoundingClientRect().top;
+                    if (Math.abs(dy)>1) r.animate([{transform:'translateY('+dy+'px)'},{transform:'translateY(0)'}],{duration:340,easing:ease});
+                }
+                else{
+                    r.animate([{opacity:0,transform:'translateY(10px) scale(0.985)'},{opacity:1,transform:'translateY(0) scale(1)'}],{duration:320,delay:Math.min(k++,10)*20,easing:ease,fill:'backwards'});
+                }
+            });
+            const gone=Object.keys(old).filter(function(id){ return !seen[id]; });
+            if (gone.length){
+                const ghost=document.createElement('div');
+                ghost.className='sx-ghost';
+                gone.slice(0,24).forEach(function(id){
+                    const o=old[id];
+                    if (o.rect.bottom<wr.top||o.rect.top>wr.bottom) return;
+                    const c=o.el.cloneNode(true);
+                    c.classList.remove('is-cursor');
+                    c.style.position='absolute';
+                    c.style.margin='0';
+                    c.style.left=(o.rect.left-wr.left)+'px';
+                    c.style.top=(o.rect.top-wr.top)+'px';
+                    c.style.width=o.rect.width+'px';
+                    ghost.appendChild(c);
+                    c.animate([{opacity:1,transform:'translateX(0)'},{opacity:0,transform:'translateX(-12px)'}],{duration:200,easing:'ease-out',fill:'forwards'});
+                });
+                wrap.appendChild(ghost);
+                setTimeout(function(){ ghost.remove(); },220);
+            }
+            const empty=neu.querySelector('.sx-empty');
+            if (empty&&!hadEmpty) empty.animate([{opacity:0,transform:'translateY(8px)'},{opacity:1,transform:'translateY(0)'}],{duration:320,easing:ease});
+        }
+        sxPin();
+    }
+    function sxUseHint(h) {
+        sxEl.input.value=h;
+        sxOnInput(true);
+        sxFocus(sxEl.input);
+    }
+    function sxOnInput(now) {
+        clearTimeout(sxSearchTimer);
+        const run=function(){
+            if (!sxData) return;
+            const q=sxEl.input.value.trim();
+            sxEl.search.classList.toggle('has-value',!!sxEl.input.value);
+            if (q){
+                if (sxState.view!=='search') sxGo({view:'search',query:q},'fwd-search');
+                else if (q!==sxState.query) sxUpdateSearch(q);
+            }
+            else if (sxState.view==='search') syntaxBack();
+        };
+        if (now===true) run(); else sxSearchTimer=setTimeout(run,90);
+    }
+    function clearSyntaxSearch() {
+        sxEl.input.value='';
+        sxEl.search.classList.remove('has-value');
+        sxOnInput(true);
+        sxFocus(sxEl.input);
+    }
+
+    function sxToast(text,warn) {
+        clearTimeout(sxToastTimer);
+        sxEl.toastText.textContent=text;
+        sxEl.toast.classList.toggle('is-warn',!!warn);
+        sxEl.toast.classList.remove('show');
+        void sxEl.toast.offsetWidth;
+        sxEl.toast.classList.add('show');
+        sxToastTimer=setTimeout(function(){ sxEl.toast.classList.remove('show'); },1800);
+    }
+    function sxCurrentCode() {
+        const e=sxState.view==='entry'?sxEntryMap[sxState.entry]:null;
+        return e?e.code:'';
+    }
+    function sxCopy(btn) {
+        const code=sxCurrentCode();
+        if (!code) return;
+        const done=function(){
+            btn.classList.add('is-done');
+            btn.innerHTML=SX_ICON.check+'<span>已複製</span>';
+            setTimeout(function(){ btn.classList.remove('is-done'); btn.innerHTML=SX_ICON.copy+'<span>複製</span>'; },1300);
+        };
+        const fallback=function(){
+            const ta=document.createElement('textarea');
+            ta.value=code;
+            ta.style.position='fixed';
+            ta.style.opacity='0';
+            document.body.appendChild(ta);
+            ta.focus({preventScroll:true});
+            ta.select();
+            try{ document.execCommand('copy'); done(); }
+            catch(_){ sxToast('複製失敗,請手動選取程式碼',true); }
+            ta.remove();
+            sxPin();
+        };
+        if (navigator.clipboard&&window.isSecureContext) navigator.clipboard.writeText(code).then(done,fallback);
+        else fallback();
+    }
+    function sxNewProject(btn) {
+        const e=sxState.view==='entry'?sxEntryMap[sxState.entry]:null;
+        if (!e||typeof projects==='undefined') return;
+        if (sxDataLang!==currentLang){ sxToast('語法庫還在切換語言,請稍後再試',true); return; }
+        if (isRunning){
+            sxToast('程式執行中,停止後才能建立',true);
+            if (typeof shakeStopButton==='function') shakeStopButton();
+            return;
+        }
+        if (typeof isReorderMode!=='undefined'&&isReorderMode){ sxToast('請先結束排序模式',true); return; }
+        if (currentFolderId!==null){
+            if (getFolderProjectCount(currentFolderId)>=20){ sxToast('這個資料夾已滿(最多 20 個專案)',true); return; }
+        }
+        else if (getUncategorizedCount()>=40){ sxToast('專案數量已滿(最多 40 個)',true); return; }
+        const plain=String(e.desc||'').replace(/`/g,'');
+        const project={
+            id:Date.now().toString(),
+            title:e.name,
+            files:[{name:langInfo().main,code:e.code,example:true}],
+            activeFileIndex:0,
+            desc:'<b>'+sxEsc(e.name)+'</b>\n'+sxEsc(e.summary)+'\n\n'+sxEsc(plain),
+            testMode:false,
+            folderId:currentFolderId,
+            lastInput:e.inp||'',
+            example:true,
+            exampleId:e.id
+        };
+        projects.push(project);
+        saveProjectsToStorage();
+        selectProject(projects.length-1,true);
+        renderProjectList(projects.length-1);
+        if (typeof refreshLastInputBtn==='function') refreshLastInputBtn();
+        btn.classList.add('is-done');
+        btn.innerHTML=SX_ICON.check+'<span>已建立</span>';
+        setTimeout(function(){ btn.classList.remove('is-done'); btn.innerHTML=SX_ICON.newproj+'<span>開新專案</span>'; },1400);
+        sxToast(e.inp?'已建立新專案「'+e.name+'」,自動帶入測資執行':'已建立新專案「'+e.name+'」,自動執行');
+        sxPin();
+        sxRunExample(project,e.inp||'');
+    }
+
+    var sxAutoFeed=null;
+    function sxRunExample(project,input) {
+        if (typeof runCode!=='function') return;
+        if (!socket||!socket.connected){
+            sxToast('目前未連線,專案已建立但無法自動執行',true);
+            return;
+        }
+        sxAutoFeed={id:project.id,input:String(input||'').replace(/\r/g,'')};
+        runCode();
+        if (!isRunning) sxAutoFeed=null;
+    }
+    function sxFeedIfReady() {
+        if (!sxAutoFeed) return;
+        if (!isRunning){ sxAutoFeed=null; return; }
+        if (typeof isInputActive==='function'&&!isInputActive()) return;
+        const job=sxAutoFeed;
+        sxAutoFeed=null;
+        const p=projects[activeProjectIndex];
+        if (!p||p.id!==job.id||!job.input) return;
+        p.lastInput=job.input;
+        saveProjectsToStorage();
+        const echo=document.createElement('span');
+        echo.className='terminal-input-echo animate-fade-in-up block whitespace-pre-wrap';
+        echo.innerText=job.input+'\n';
+        outputPre.appendChild(echo);
+        socket.emit('send_input',{input:job.input});
+        socket.emit('send_input',{input:'\x04'});
+        currentInputDisplay.innerText='';
+        if (typeof refreshLastInputBtn==='function') refreshLastInputBtn();
+    }
+    if (typeof socket!=='undefined'&&socket){
+        socket.on('program_output',function(){ setTimeout(sxFeedIfReady,0); });
+        socket.on('program_status',function(){ sxAutoFeed=null; });
+    }
+
+    function sxGrabSelection() {
+        let text='';
+        if (typeof editor!=='undefined'&&editor.hasFocus()&&editor.somethingSelected()) text=editor.getSelection();
+        else if (window.getSelection) text=String(window.getSelection());
+        if (!text&&typeof editor!=='undefined'&&editor.somethingSelected()&&!sxEl.root.contains(document.activeElement)) text=editor.getSelection();
+        return text.replace(/\s+/g,' ').trim().slice(0,60);
+    }
+    function openSyntaxSearch(q) {
+        const btn=document.getElementById('output-toggle-btn');
+        if (btn&&!btn.classList.contains('active')) toggleOutputPanel(true);
+        switchOutputView('syntax');
+        sxEnsureData().then(function(ok){
+            if (!ok) return;
+            if (q){
+                sxEl.input.value=q;
+                sxOnInput(true);
+            }
+            sxFocus(sxEl.input);
+            sxEl.input.select();
+        });
+    }
+    var sxQuickAt=0;
+    function sxQuickSearch() {
+        const now=Date.now();
+        if (now-sxQuickAt<350) return;
+        sxQuickAt=now;
+        if (typeof modalOverlay!=='undefined'&&modalOverlay&&modalOverlay.classList.contains('open')) return;
+        const q=sxGrabSelection();
+        sxHideChip();
+        openSyntaxSearch(q);
+    }
+    function sxIsQuickKey(e) {
+        if (!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey) return false;
+        const k=(e.key||'').toLowerCase();
+        return k==='s'||e.code==='KeyS'||e.keyCode===83||e.which===83;
+    }
+    function sxQuickKeyHandler(e) {
+        if (!sxIsQuickKey(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        sxQuickSearch();
+    }
+    window.addEventListener('keydown',sxQuickKeyHandler,true);
+    document.addEventListener('keydown',sxQuickKeyHandler,true);
+    if (typeof editor!=='undefined'&&editor.addKeyMap){
+        editor.addKeyMap({'Ctrl-S':function(){ sxQuickSearch(); },'Cmd-S':function(){ sxQuickSearch(); }});
+    }
+
+    const sxChip=document.createElement('button');
+    sxChip.type='button';
+    sxChip.id='sx-sel-chip';
+    sxChip.title='查語法';
+    sxChip.innerHTML='<svg class="sxc-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg><span class="sxc-label">查語法</span><svg class="sxc-go" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
+    document.body.appendChild(sxChip);
+    var sxChipText='',sxChipTimer=null;
+    var sxChipOn=true;
+    try{ sxChipOn=localStorage.getItem('galaxy_sx_lookup')!=='0'; }
+    catch(_){}
+    function sxChipEnabled() {
+        return sxChipOn;
+    }
+    function sxSyncLookupSwitch() {
+        const sw=document.getElementById('sel-lookup-switch');
+        if (sw) sw.classList.toggle('on',sxChipOn);
+    }
+    function toggleSelectionLookup(e) {
+        if (e) e.stopPropagation();
+        sxChipOn=!sxChipOn;
+        try{ localStorage.setItem('galaxy_sx_lookup',sxChipOn?'1':'0'); }
+        catch(_){}
+        sxSyncLookupSwitch();
+        if (!sxChipOn) sxHideChip();
+    }
+    sxSyncLookupSwitch();
+    function sxHideChip() {
+        sxChip.classList.remove('show');
+        sxChipText='';
+    }
+    function sxPlaceChip(end) {
+        const w=sxChip.offsetWidth||140,h=sxChip.offsetHeight||34;
+        let x=end.right+6;
+        let y=end.bottom+10;
+        let above=false;
+        if (x+w>window.innerWidth-8) x=window.innerWidth-w-8;
+        if (y+h>window.innerHeight-8){ y=end.top-h-10; above=true; }
+        x=Math.max(8,x);
+        y=Math.max(8,y);
+        const tail=Math.max(10,Math.min(w-18,end.right-x-4));
+        sxChip.classList.toggle('is-above',above);
+        sxChip.style.setProperty('--tail',tail+'px');
+        sxChip.style.left=x+'px';
+        sxChip.style.top=y+'px';
+    }
+    function sxCheckSelection() {
+        if (!sxChipEnabled()){ sxHideChip(); return; }
+        const act=document.activeElement;
+        if (act&&act.tagName==='INPUT'&&act.selectionStart!==act.selectionEnd){ sxHideChip(); return; }
+        let text='',end=null;
+        if (typeof editor!=='undefined'&&editor.somethingSelected()&&editor.hasFocus()){
+            text=editor.getSelection();
+            const c=editor.cursorCoords(editor.getCursor('to'),'window');
+            end={right:c.left,top:c.top,bottom:c.bottom};
+        }
+        else if (window.getSelection){
+            const sel=window.getSelection();
+            const tin=document.getElementById('current-input-display');
+            if (sel.rangeCount&&!sel.isCollapsed&&!(tin&&tin.contains(sel.anchorNode))){
+                text=String(sel);
+                const range=sel.getRangeAt(0);
+                const rects=range.getClientRects();
+                const r=rects.length?rects[rects.length-1]:range.getBoundingClientRect();
+                end={right:r.right,top:r.top,bottom:r.bottom};
+            }
+        }
+        text=text.replace(/\s+/g,' ').trim();
+        if (!text||!end||text.length>60){ sxHideChip(); return; }
+        const was=sxChip.classList.contains('show');
+        sxChipText=text;
+        sxChip.title='查語法:'+text;
+        sxPlaceChip(end);
+        if (!was){
+            sxChip.classList.remove('show');
+            void sxChip.offsetWidth;
+        }
+        sxChip.classList.add('show');
+    }
+    function sxQueueSelection() {
+        clearTimeout(sxChipTimer);
+        sxChipTimer=setTimeout(sxCheckSelection,180);
+    }
+    document.addEventListener('selectionchange',sxQueueSelection);
+    if (typeof editor!=='undefined'){
+        editor.on('cursorActivity',sxQueueSelection);
+        editor.on('blur',function(){ setTimeout(function(){ if (!editor.somethingSelected()) sxHideChip(); },120); });
+        editor.on('scroll',sxHideChip);
+        editor.on('change',sxHideChip);
+    }
+    window.addEventListener('resize',sxHideChip);
+    sxChip.addEventListener('pointerdown',function(e){ e.preventDefault(); });
+    sxChip.addEventListener('mousedown',function(e){ e.preventDefault(); });
+    sxChip.addEventListener('click',function(e){
+        e.preventDefault();
+        const q=sxChipText;
+        sxHideChip();
+        if (q) openSyntaxSearch(q);
+    });
+
+    function openSyntaxEntry(key) {
+        const btn=document.getElementById('output-toggle-btn');
+        if (btn&&!btn.classList.contains('active')) toggleOutputPanel(true);
+        switchOutputView('syntax');
+        sxEnsureData().then(function(ok){
+            if (!ok) return;
+            let e=sxEntryMap[key];
+            if (!e) e=sxEntries.find(function(x){ return x.name===key; });
+            if (!e){ sxToast('找不到這個範例對應的語法說明',true); return; }
+            if (sxState.view==='entry'&&sxState.entry===e.id) return;
+            sxSaveScroll();
+            sxEl.input.value='';
+            sxStack=[{view:'home'},{view:'cat',cat:e.cat}];
+            sxState={view:'entry',entry:e.id};
+            sxScroll[sxStateKey(sxState)]=0;
+            sxRender('fwd');
+        });
+    }
+
+    function sxRows() {
+        return Array.from(sxEl.view.querySelectorAll(sxState.view==='home'?'.sx-cat-card':'.sx-row'));
+    }
+    function sxMoveCursor(d) {
+        const rows=sxRows();
+        if (!rows.length) return;
+        rows.forEach(function(r){ r.classList.remove('is-cursor'); });
+        if (sxState.view==='home'&&d!==1&&d!==-1){
+            sxCursor=sxCursor<0?0:Math.max(0,Math.min(rows.length-1,sxCursor+d));
+        }
+        else sxCursor=sxCursor<0?(d>0?0:rows.length-1):Math.max(0,Math.min(rows.length-1,sxCursor+d));
+        const r=rows[sxCursor];
+        r.classList.add('is-cursor');
+        const vr=sxEl.view.getBoundingClientRect();
+        const rr=r.getBoundingClientRect();
+        if (rr.top<vr.top+6) sxEl.view.scrollTop-=vr.top+6-rr.top;
+        else if (rr.bottom>vr.bottom-6) sxEl.view.scrollTop+=rr.bottom-(vr.bottom-6);
+        sxPin();
+    }
+    function sxHomeCols() {
+        const cards=sxRows();
+        if (cards.length<2) return 1;
+        const top=cards[0].offsetTop;
+        let n=0;
+        while (n<cards.length&&cards[n].offsetTop===top) n++;
+        return n||1;
+    }
+    function sxActivateCursor() {
+        const rows=sxRows();
+        const r=rows[sxCursor>=0?sxCursor:0];
+        if (r) r.click();
+    }
+
+    var sxTiltCard=null;
+    function sxResetTilt(card) {
+        if (!card) return;
+        card.classList.remove('is-tilting');
+        card.style.setProperty('--rx','0deg');
+        card.style.setProperty('--ry','0deg');
+    }
+    sxEl.view.addEventListener('pointermove',function(ev){
+        if (ev.pointerType!=='mouse') return;
+        const card=ev.target.closest('.sx-cat-card');
+        if (card!==sxTiltCard){ sxResetTilt(sxTiltCard); sxTiltCard=card; }
+        if (!card) return;
+        const r=card.getBoundingClientRect();
+        const px=(ev.clientX-r.left)/r.width,py=(ev.clientY-r.top)/r.height;
+        card.classList.add('is-tilting');
+        card.style.setProperty('--mx',(px*100).toFixed(1)+'%');
+        card.style.setProperty('--my',(py*100).toFixed(1)+'%');
+        card.style.setProperty('--ry',((px-0.5)*9).toFixed(2)+'deg');
+        card.style.setProperty('--rx',((0.5-py)*9).toFixed(2)+'deg');
+    });
+    sxEl.view.addEventListener('pointerleave',function(){ sxResetTilt(sxTiltCard); sxTiltCard=null; });
+
+    function restoreEditorFocus() {
+        if (document.visibilityState!=='visible'||typeof editor==='undefined') return;
+        setTimeout(function(){
+            if (modalOverlay&&modalOverlay.classList.contains('open')) return;
+            const a=document.activeElement;
+            if (typeof isInputActive==='function'&&isInputActive()){ focusInput(); return; }
+            const field=editor.getInputField();
+            const typing=a&&a!==field&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable);
+            if (typing) return;
+            if (!editor.hasFocus()){
+                editor.focus();
+                sxPin();
+            }
+        },60);
+    }
+    window.addEventListener('focus',restoreEditorFocus);
+    document.addEventListener('visibilitychange',restoreEditorFocus);
+    window.addEventListener('pageshow',restoreEditorFocus);
+    sxEl.input.addEventListener('focus',function(){ setTimeout(sxPin,0); });
+    sxEl.input.addEventListener('input',function(){ sxOnInput(false); });
+    sxEl.input.addEventListener('keydown',function(e){
+        if (e.key==='ArrowDown'||e.key==='ArrowUp'){
+            if (sxState.view==='entry') return;
+            e.preventDefault();
+            sxMoveCursor(e.key==='ArrowDown'?1:-1);
+        }
+        else if (e.key==='Enter'){
+            if (e.ctrlKey||e.metaKey) return;
+            e.preventDefault();
+            clearTimeout(sxSearchTimer);
+            if (sxCursor>=0&&sxState.view!=='entry'){ sxActivateCursor(); return; }
+            if (sxEl.input.value.trim()) sxOnInput(true);
+        }
+        else if (e.key==='Escape'){
+            if (sxEl.input.value){
+                e.preventDefault();
+                e.stopPropagation();
+                clearSyntaxSearch();
+            }
+            else sxEl.input.blur();
+        }
+    });
+    sxEl.root.addEventListener('keydown',function(e){
+        if (e.target===sxEl.input||!sxData) return;
+        if (e.ctrlKey||e.metaKey||e.altKey) return;
+        const v=sxState.view;
+        if (e.key==='/'){
+            e.preventDefault();
+            sxFocus(sxEl.input);
+            sxEl.input.select();
+        }
+        else if (v==='home'&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+            e.preventDefault();
+            const cols=sxHomeCols();
+            sxMoveCursor(e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:e.key==='ArrowDown'?cols:-cols);
+        }
+        else if (v!=='entry'&&v!=='home'&&(e.key==='ArrowDown'||e.key==='ArrowUp')){
+            e.preventDefault();
+            sxMoveCursor(e.key==='ArrowDown'?1:-1);
+        }
+        else if (e.key==='Enter'&&v!=='entry'&&sxCursor>=0){
+            e.preventDefault();
+            sxActivateCursor();
+        }
+        else if (e.key==='Backspace'&&v!=='home'){
+            e.preventDefault();
+            syntaxBack();
+        }
+    });
+    sxEl.root.addEventListener('mousedown',function(e){
+        if (!e.target.closest('input,button,.sx-row,.sx-cat-card,.sx-pre,.sx-io,.sx-desc,.sx-note,.sx-summary,h2')) setTimeout(function(){ if (document.activeElement!==sxEl.input) sxFocus(sxEl.root); },0);
+    });
+</script>

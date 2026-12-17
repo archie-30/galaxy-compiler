@@ -1,0 +1,572 @@
+<script>
+    function showModal(title, message) {
+        modalTitle.innerText=title;
+        modalMessage.innerHTML=message.replace(/\n/g,'<br>');
+        modalInput.classList.add('hidden');
+        modalFooter.innerHTML='<button class="modal-btn modal-btn-primary" onclick="closeModal()">OK</button>';
+        modalOverlay.classList.add('open');
+    }
+    
+    function showConfirm(title, message, onConfirm) {
+        modalTitle.innerText=title;
+        modalMessage.innerHTML=message.replace(/\n/g,'<br>');
+        modalInput.classList.add('hidden');
+        modalFooter.innerHTML='';
+        const cancelBtn=document.createElement('button');
+        cancelBtn.className='modal-btn modal-btn-secondary';
+        cancelBtn.innerText='Cancel';
+        cancelBtn.onclick=closeModal;
+        const confirmBtn=document.createElement('button');
+        confirmBtn.className='modal-btn modal-btn-danger';
+        confirmBtn.innerText='Confirm';
+        confirmBtn.onclick=function(){ closeModal(); onConfirm(); };
+        modalFooter.appendChild(cancelBtn);
+        modalFooter.appendChild(confirmBtn);
+        modalOverlay.classList.add('open');
+    }
+
+    function showInputModal(title, message, placeholder, defaultValue, onConfirm, onDelete=null) {
+        modalTitle.innerText=title;
+        modalMessage.innerHTML=message.replace(/\n/g,'<br>');
+        modalInput.classList.remove('hidden');
+        modalInput.placeholder=placeholder||'';
+        modalInput.value=defaultValue||'';
+        modalFooter.innerHTML='';
+        
+        if (onDelete) {
+            const deleteBtn=document.createElement('button');
+            deleteBtn.className='modal-btn modal-btn-danger';
+            deleteBtn.style.marginRight='auto';
+            deleteBtn.innerText='Delete';
+            deleteBtn.onclick=function(){ closeModal(); onDelete(); };
+            modalFooter.appendChild(deleteBtn);
+        }
+
+        const cancelBtn=document.createElement('button');
+        cancelBtn.className='modal-btn modal-btn-secondary';
+        cancelBtn.innerText='Cancel';
+        cancelBtn.onclick=closeModal;
+        
+        const confirmBtn=document.createElement('button');
+        confirmBtn.className='modal-btn modal-btn-primary';
+        confirmBtn.innerText='Confirm';
+        confirmBtn.onclick=function(){
+            const val=modalInput.value.trim();
+            if(val) { closeModal(); onConfirm(val); } else { modalInput.focus(); }
+        };
+        
+        modalFooter.appendChild(cancelBtn);
+        modalFooter.appendChild(confirmBtn);
+        modalOverlay.classList.add('open');
+        setTimeout(()=>modalInput.focus(),100);
+    }
+    
+    modalInput.addEventListener('keydown', (e)=>{
+        if (e.key==='Enter') {
+            e.preventDefault(); e.stopPropagation();
+            const btn=modalFooter.querySelector('.modal-btn-primary');
+            if(btn) btn.click();
+        }
+    });
+    
+    function closeModal() { modalOverlay.classList.remove('open'); }
+
+    function toggleDropdown(id) {
+        const container=document.getElementById(id); if(!container) return;
+        const trigger=container.querySelector('.dropdown-trigger');
+        document.querySelectorAll('.dropdown-container').forEach(el=>{ 
+            if (el.id!==id) { 
+                el.classList.remove('open'); 
+                el.querySelector('.dropdown-trigger')?.classList.remove('active'); 
+                const parentItem=el.closest('.problem-item');
+                if (parentItem) {
+                    parentItem.style.zIndex='';
+                    parentItem.classList.remove('dropdown-open');
+                }
+                const wrapper = el.closest('.folder-content-wrapper');
+                if (wrapper) wrapper.style.zIndex='';
+            } 
+        });
+        const isOpen=container.classList.toggle('open'); 
+        if(trigger) trigger.classList.toggle('active');
+        
+        const parentItem=container.closest('.problem-item');
+        if(parentItem) {
+            parentItem.style.zIndex=isOpen?'100':'';
+            if(isOpen) parentItem.classList.add('dropdown-open');
+            else parentItem.classList.remove('dropdown-open');
+        }
+        const wrapper = container.closest('.folder-content-wrapper');
+        if (wrapper) wrapper.style.zIndex = isOpen ? '100' : '';
+        
+        if(id==='settings-dropdown'&&container.classList.contains('open')) {
+            if(typeof updateSettingsDropdownState==='function') updateSettingsDropdownState();
+        }
+    }
+
+    document.addEventListener('click', function(e){
+        if (!e.target.closest('.dropdown-container')) closeAllDropdowns();
+    });
+
+    document.addEventListener('keydown', function(e){
+        if (e.key==='Escape'&&currentOutputMode==='popup'&&outputWrapper.classList.contains('popup-active')) switchToDockedFromPopup();
+    });
+
+    let activeResizer=null;
+    let isResizingProcess=false; 
+    
+    const MIN_PROBLEM_WIDTH_PX=300; 
+    const MIN_EDITOR_WIDTH_PX=450;  
+    const MIN_EDITOR_HEIGHT_PX=150; 
+    
+    problemResizer.addEventListener('mousedown',(e)=>startResize(e,'problem'));
+    terminalResizer.addEventListener('mousedown',(e)=>startResize(e,'terminal'));
+    problemResizer.addEventListener('touchstart',(e)=>startResize(e,'problem'), { passive: false });
+    terminalResizer.addEventListener('touchstart',(e)=>startResize(e,'terminal'), { passive: false });
+
+    function startResize(e, type) {
+        if(e.type==='mousedown'||e.type==='touchstart'){ if(e.cancelable&&e.type==='mousedown') e.preventDefault(); }
+        activeResizer=type;
+        const targetResizer=type==='problem'?problemResizer:terminalResizer;
+        targetResizer.classList.add('resizing');
+        document.body.style.cursor=(type==='problem'||currentLayout==='right')?'col-resize':'row-resize';
+        if(type==='problem') problemContainer.style.transition='none';
+        if(type==='terminal') outputWrapper.style.transition='none';
+        
+        document.addEventListener('mousemove',handleMouseMove);
+        document.addEventListener('mouseup',stopResize);
+        document.addEventListener('touchmove',handleTouchMove,{passive:false});
+        document.addEventListener('touchend',stopResize);
+    }
+
+    function handleTouchMove(e) {
+        if(!activeResizer) return;
+        if(e.cancelable) e.preventDefault();
+        handleMouseMove(e.touches[0]); 
+    }
+
+    function handleMouseMove(e) {
+        if(!activeResizer) return;
+        if(isResizingProcess) return;
+        isResizingProcess=true;
+        requestAnimationFrame(()=>{
+            performResize(e.clientX,e.clientY);
+            isResizingProcess=false;
+        });
+    }
+    
+    function performResize(clientX, clientY) {
+        const containerRect=document.getElementById('main-container').getBoundingClientRect();
+        const centerAreaRect=centerArea.getBoundingClientRect();
+        
+        if (activeResizer==='problem') {
+            let newWidthPx=clientX-containerRect.left;
+            if(newWidthPx<MIN_PROBLEM_WIDTH_PX) newWidthPx=MIN_PROBLEM_WIDTH_PX;
+            if(containerRect.width-newWidthPx<MIN_EDITOR_WIDTH_PX) newWidthPx=containerRect.width-MIN_EDITOR_WIDTH_PX;
+            let newWidthPercent=(newWidthPx/containerRect.width)*100;
+            problemContainer.style.width=`${newWidthPercent}%`;
+        } else if (activeResizer==='terminal') {
+            if (currentLayout==='bottom') {
+                let newEditorHeightPx=clientY-centerAreaRect.top;
+                if(newEditorHeightPx<MIN_EDITOR_HEIGHT_PX) newEditorHeightPx=MIN_EDITOR_HEIGHT_PX;
+                if(centerAreaRect.height-newEditorHeightPx<50) newEditorHeightPx=centerAreaRect.height-50;
+                let newHeightPercent=(newEditorHeightPx/centerAreaRect.height)*100;
+                editorContainer.style.flex='1 1 0%';
+                outputWrapper.style.flex=`0 0 ${100-newHeightPercent}%`;
+            } else {
+                let newEditorWidthPx=clientX-centerAreaRect.left;
+                if(newEditorWidthPx<MIN_EDITOR_WIDTH_PX) newEditorWidthPx=MIN_EDITOR_WIDTH_PX;
+                if(centerAreaRect.width-newEditorWidthPx<100) newEditorWidthPx=centerAreaRect.width-100;
+                let newWidthPercent=(newEditorWidthPx/centerAreaRect.width)*100;
+                if(newWidthPercent>90) newWidthPercent=90;
+                editorContainer.style.flex='1 1 0%';
+                outputWrapper.style.flex=`0 0 ${100-newWidthPercent}%`;
+            }
+        }
+    }
+
+    function stopResize() { 
+        if(activeResizer) {
+            const targetResizer=activeResizer==='problem'?problemResizer:terminalResizer;
+            targetResizer.classList.remove('resizing');
+            if(activeResizer==='problem') problemContainer.style.transition='';
+            if(activeResizer==='terminal') outputWrapper.style.transition='';
+        }
+        activeResizer=null; 
+        document.body.style.cursor='default'; 
+        document.removeEventListener('mousemove',handleMouseMove); 
+        document.removeEventListener('mouseup',stopResize);
+        document.removeEventListener('touchmove',handleTouchMove);
+        document.removeEventListener('touchend',stopResize);
+        if (typeof editor !== 'undefined') editor.refresh();
+    }
+    
+    let panelAnimReady=false,panelAnimFinish=null;
+    window.addEventListener('load',()=>setTimeout(()=>{ panelAnimReady=true; },600));
+    const PANEL_ANIM={duration:340,easing:'cubic-bezier(0.32, 0.72, 0, 1)'};
+    function panelAnimAllowed() {
+        return panelAnimReady&&typeof document.body.animate==='function'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+    function instantLayout(fn,refresh=true) {
+        document.body.classList.add('layout-instant');
+        fn();
+        void document.body.offsetWidth;
+        if (refresh&&typeof editor !== 'undefined') editor.refresh();
+        requestAnimationFrame(()=>requestAnimationFrame(()=>document.body.classList.remove('layout-instant')));
+    }
+    function setOverlayStyle(el,st) {
+        Object.keys(st).forEach(k=>{ el.style[k]=st[k]; });
+    }
+    function clearOverlayStyle(el,keys) {
+        keys.forEach(k=>{ el.style[k]=''; });
+    }
+    function finishPanelAnim() {
+        if(panelAnimFinish) { const f=panelAnimFinish; panelAnimFinish=null; f(); }
+    }
+    function slideFrames(axis,from,to) {
+        return [{transform:`translate${axis}(${from}px)`},{transform:`translate${axis}(${to}px)`}];
+    }
+    function setProblemPanelOpen(open) {
+        if(!open) {
+            problemContainer.classList.remove('problem-open');
+            problemContainer.style.width='0px';
+            if(window.innerWidth>1024) problemResizer.classList.add('hidden');
+            problemToggleBtn.classList.remove('active');
+        } else {
+            problemContainer.classList.add('problem-open');
+            if(window.innerWidth>1024) {
+                problemContainer.style.width='25%';
+                problemResizer.classList.remove('hidden');
+            }
+            problemToggleBtn.classList.add('active');
+        }
+    }
+    function toggleProblemPanel() {
+        finishPanelAnim();
+        const opening=!problemContainer.classList.contains('problem-open');
+        const desktop=window.innerWidth>1024;
+        if(!panelAnimAllowed()) {
+            instantLayout(()=>setProblemPanelOpen(opening));
+            if(!opening&&typeof editor!=='undefined') editor.focus();
+            return;
+        }
+        const liftOutput=()=>{ if(!outputWrapper.classList.contains('popup-active')) setOverlayStyle(outputWrapper,{position:'relative',zIndex:'4'}); };
+        const dropOutput=()=>{ if(!outputWrapper.classList.contains('popup-active')) clearOverlayStyle(outputWrapper,['position','zIndex']); };
+        if(!desktop) {
+            if(opening) {
+                instantLayout(()=>setProblemPanelOpen(true),false);
+                const w=problemContainer.getBoundingClientRect().width;
+                const anim=problemContainer.animate(slideFrames('X',-w,0),Object.assign({fill:'backwards'},PANEL_ANIM));
+                panelAnimFinish=()=>anim.finish();
+                anim.onfinish=()=>{ panelAnimFinish=null; };
+            } else {
+                const w=problemContainer.getBoundingClientRect().width;
+                const anim=problemContainer.animate(slideFrames('X',0,-w),Object.assign({fill:'forwards'},PANEL_ANIM));
+                let done=false;
+                const end=()=>{
+                    if(done) return;
+                    done=true; panelAnimFinish=null;
+                    instantLayout(()=>setProblemPanelOpen(false),false);
+                    anim.cancel();
+                    if(typeof editor!=='undefined') editor.focus();
+                };
+                panelAnimFinish=end; anim.onfinish=end;
+            }
+            return;
+        }
+        const outMovers=[outputWrapper,terminalResizer].filter(el=>!outputWrapper.classList.contains('popup-active')&&el.getBoundingClientRect().width>0);
+        const outBefore=outMovers.map(el=>el.getBoundingClientRect().left);
+        const outFlip=(opts)=>outMovers.map((el,i)=>{ const d=outBefore[i]-el.getBoundingClientRect().left; return Math.abs(d)>0.5?el.animate(slideFrames('X',d,0),opts):null; }).filter(Boolean);
+        if(opening) {
+            const before=editorContainer.getBoundingClientRect().left;
+            instantLayout(()=>setProblemPanelOpen(true));
+            const w=problemContainer.getBoundingClientRect().width;
+            const dx=before-editorContainer.getBoundingClientRect().left;
+            setOverlayStyle(problemContainer,{position:'relative',zIndex:'6'});
+            liftOutput();
+            const opts=Object.assign({fill:'backwards'},PANEL_ANIM);
+            const anims=[problemContainer.animate(slideFrames('X',-w,0),opts),editorContainer.animate(slideFrames('X',dx,0),opts),problemResizer.animate(slideFrames('X',dx,0),opts)].concat(outFlip(opts));
+            let done=false;
+            const end=()=>{
+                if(done) return;
+                done=true; panelAnimFinish=null;
+                anims.forEach(a=>a.cancel());
+                clearOverlayStyle(problemContainer,['position','zIndex']);
+                dropOutput();
+            };
+            panelAnimFinish=end; anims[0].onfinish=end;
+        } else {
+            const pr=problemContainer.getBoundingClientRect();
+            const mr=problemContainer.parentElement.getBoundingClientRect();
+            const before=editorContainer.getBoundingClientRect().left;
+            instantLayout(()=>{
+                setProblemPanelOpen(false);
+                setOverlayStyle(problemContainer,{position:'absolute',left:(pr.left-mr.left)+'px',top:'0px',bottom:'0px',width:pr.width+'px',zIndex:'6',opacity:'1',transform:'none'});
+            });
+            const dx=before-editorContainer.getBoundingClientRect().left;
+            liftOutput();
+            const back=Object.assign({fill:'backwards'},PANEL_ANIM);
+            const anims=[problemContainer.animate(slideFrames('X',0,-pr.width),Object.assign({fill:'forwards'},PANEL_ANIM)),editorContainer.animate(slideFrames('X',dx,0),back)].concat(outFlip(back));
+            let done=false;
+            const end=()=>{
+                if(done) return;
+                done=true; panelAnimFinish=null;
+                instantLayout(()=>{
+                    clearOverlayStyle(problemContainer,['position','left','top','bottom','zIndex','opacity','transform']);
+                    problemContainer.style.width='0px';
+                },false);
+                anims.forEach(a=>a.cancel());
+                dropOutput();
+                if(typeof editor!=='undefined') editor.focus();
+            };
+            panelAnimFinish=end; anims[0].onfinish=end;
+        }
+    }
+    function toggleOutputPanel(forceState=null) {
+        finishPanelAnim();
+        const btn=document.getElementById('output-toggle-btn');
+        const isOpen=btn.classList.contains('active');
+        const targetState=(forceState!==null)?forceState:!isOpen;
+        const docked=currentOutputMode!=='popup';
+        if(targetState===isOpen||!docked||!panelAnimAllowed()) {
+            applyOutputPanelState(targetState);
+            if (typeof editor !== 'undefined') {
+                setTimeout(()=>editor.refresh(),50);
+                setTimeout(()=>editor.refresh(),400);
+            }
+            return;
+        }
+        const axis=currentLayout==='bottom'?'Y':'X';
+        const size=el=>{ const r=el.getBoundingClientRect(); return axis==='X'?r.width:r.height; };
+        if(targetState) {
+            instantLayout(()=>applyOutputPanelState(true));
+            const d=size(outputWrapper)+size(terminalResizer);
+            setOverlayStyle(outputWrapper,{position:'relative',zIndex:'4'});
+            const opts=Object.assign({fill:'backwards'},PANEL_ANIM);
+            const anims=[outputWrapper.animate(slideFrames(axis,d,0),opts),terminalResizer.animate(slideFrames(axis,d,0),opts)];
+            let done=false;
+            const end=()=>{
+                if(done) return;
+                done=true; panelAnimFinish=null;
+                anims.forEach(a=>a.cancel());
+                clearOverlayStyle(outputWrapper,['position','zIndex']);
+            };
+            panelAnimFinish=end; anims[0].onfinish=end;
+        } else {
+            const or=outputWrapper.getBoundingClientRect();
+            const d=axis==='X'?or.width:or.height;
+            instantLayout(()=>{
+                applyOutputPanelState(false);
+                const st={position:'absolute',zIndex:'4',opacity:'1',transform:'none',pointerEvents:'none'};
+                if(axis==='X') Object.assign(st,{top:'0px',bottom:'0px',right:'0px',left:'auto',width:or.width+'px',flex:'none'});
+                else Object.assign(st,{left:'0px',right:'0px',bottom:'0px',top:'auto',height:or.height+'px',flex:'none'});
+                setOverlayStyle(outputWrapper,st);
+            });
+            const anim=outputWrapper.animate(slideFrames(axis,0,d),Object.assign({fill:'forwards'},PANEL_ANIM));
+            let done=false;
+            const end=()=>{
+                if(done) return;
+                done=true; panelAnimFinish=null;
+                instantLayout(()=>{
+                    clearOverlayStyle(outputWrapper,['position','zIndex','opacity','transform','pointerEvents','top','bottom','right','left','width','height']);
+                    outputWrapper.style.flex='0 0 0%';
+                },false);
+                anim.cancel();
+            };
+            panelAnimFinish=end; anim.onfinish=end;
+        }
+    }
+    function applyOutputPanelState(targetState) {
+        const btn=document.getElementById('output-toggle-btn');
+
+        if(targetState) {
+            btn.classList.add('active');
+            localStorage.setItem('galaxy_output_open','true');
+            if(currentOutputMode==='popup') {
+                terminalResizer.style.display='none';
+                outputWrapper.classList.remove('output-docked-open');
+                outputWrapper.classList.add('popup-active');
+                outputBackdrop.classList.add('active');
+                editorContainer.style.flex='1 1 0%';
+                document.getElementById('popup-close-btn').classList.remove('hidden');
+            } else {
+                outputWrapper.classList.remove('popup-active');
+                outputBackdrop.classList.remove('active');
+                outputWrapper.classList.add('output-docked-open');
+                terminalResizer.style.display='flex'; 
+                let savedFlex=outputWrapper.dataset.lastFlex;
+                if(!savedFlex||savedFlex.includes('0 0 0')||savedFlex==='0px') savedFlex='0 0 30%';
+                outputWrapper.style.flex=savedFlex;
+                editorContainer.style.flex='1 1 0%'; 
+                outputWrapper.style.minWidth=""; 
+                outputWrapper.style.minHeight="";
+                outputWrapper.style.padding=""; 
+                outputWrapper.style.border="";
+                document.getElementById('popup-close-btn').classList.add('hidden');
+            }
+        } else {
+            if(outputWrapper.style.flex&&!outputWrapper.style.flex.includes('0 0 0')) {
+                outputWrapper.dataset.lastFlex=outputWrapper.style.flex;
+            }
+            outputWrapper.classList.remove('popup-active');
+            outputBackdrop.classList.remove('active');
+            outputWrapper.classList.remove('output-docked-open');
+            outputWrapper.style.flex='0 0 0%';
+            editorContainer.style.flex='1 1 0%'; 
+            outputWrapper.style.minWidth="0";
+            outputWrapper.style.minHeight="0";
+            terminalResizer.style.display='none';
+            btn.classList.remove('active');
+            localStorage.setItem('galaxy_output_open','false');
+        }
+    }
+
+    function resetLayout() {
+        const btn=document.getElementById('output-toggle-btn');
+        const isOpen=btn&&btn.classList.contains('active');
+        if(window.innerWidth>1024) {
+            if(!problemContainer.classList.contains('problem-open')) toggleProblemPanel();
+            problemContainer.style.width='25%';
+            currentLayout='right';
+            document.body.setAttribute('data-layout','right');
+            centerArea.classList.remove('flex-col'); 
+            centerArea.classList.add('flex-row');
+            terminalResizer.className='resizer-split resizer-col';
+            terminalResizer.title="Drag to resize width";
+            editorContainer.style.flex='1 1 0%';
+            if(isOpen){
+                if(currentOutputMode==='popup') { outputWrapper.dataset.lastFlex='0 0 30%'; } 
+                else {
+                    outputWrapper.classList.add('output-docked-open');
+                    outputWrapper.style.flex='0 0 30%';
+                    outputWrapper.dataset.lastFlex='0 0 30%';
+                    outputWrapper.style.minWidth=""; 
+                    outputWrapper.style.minHeight="";
+                    terminalResizer.style.display='flex';
+                }
+            } else {
+                outputWrapper.classList.remove('output-docked-open');
+                outputWrapper.style.flex='0 0 0%';
+                outputWrapper.style.minWidth="0";
+                outputWrapper.style.minHeight="0";
+                terminalResizer.style.display='none';
+            }
+            if (typeof editor !== 'undefined') setTimeout(()=>editor.refresh(),50);
+        } else {
+            if(typeof changeLayout==='function') changeLayout('right');
+        }
+        const dropdown=document.getElementById('settings-dropdown');
+        if(dropdown) { dropdown.classList.remove('open'); dropdown.querySelector('.dropdown-trigger')?.classList.remove('active'); }
+        if(typeof updateSettingsDropdownState==='function') updateSettingsDropdownState();
+        localStorage.setItem("galaxy_layout",'right');
+        if (typeof editor !== 'undefined') editor.refresh();
+    }
+
+    function toggleSidePanel() {
+        if(isReorderMode) return;
+        const newView=currentSideView==='list'?'desc':'list';
+        toggleSideView(newView);
+    }
+
+    function toggleSideView(view) {
+        currentSideView=view;
+        problemListEl.classList.remove('side-view-content');
+        problemContentEl.classList.remove('side-view-content');
+        void problemListEl.offsetWidth; 
+        void problemContentEl.offsetWidth;
+        if(view==='list') {
+            problemListEl.classList.remove('hidden');
+            problemListEl.classList.add('side-view-content');
+            problemContentEl.classList.add('hidden');
+            listToolbar.style.display='flex';
+            descToolbar.style.display='none';
+            toggleListBtn.classList.add('active');
+            toggleDescBtn.classList.remove('active');
+            toggleContainer.classList.remove('show-desc'); 
+        } else {
+            problemListEl.classList.add('hidden');
+            problemContentEl.classList.remove('hidden');
+            problemContentEl.classList.add('side-view-content');
+            listToolbar.style.display='none';
+            descToolbar.style.display='flex';
+            toggleListBtn.classList.remove('active');
+            toggleDescBtn.classList.add('active');
+            toggleContainer.classList.add('show-desc'); 
+        }
+        if(typeof updateProblemContentPlaceholder==='function') updateProblemContentPlaceholder();
+    }
+
+    function changeFontSize(delta) { fontSize=Math.min(32,Math.max(10,fontSize+delta)); applyFontSize(); }
+    function resetFontSize() { fontSize=14; applyFontSize(); }
+    function applyFontSize() {
+        document.documentElement.style.setProperty('--editor-font-size', fontSize+'px');
+        if (typeof editor !== 'undefined') {
+            editor.getWrapperElement().style.fontSize=fontSize+"px"; 
+            editor.refresh();
+        }
+        localStorage.setItem("galaxy_font_size",fontSize);
+    }
+
+    function changeProblemFontSize(delta) { problemFontSize=Math.min(32,Math.max(10,problemFontSize+delta)); applyProblemFontSize(); }
+    function resetProblemFontSize() { problemFontSize=14; applyProblemFontSize(); }
+    function applyProblemFontSize() {
+        document.documentElement.style.setProperty('--problem-font-size', problemFontSize+'px');
+        localStorage.setItem("galaxy_problem_font_size",problemFontSize);
+    }
+
+    function setTheme(mode, refresh=true) {
+        currentTheme='modern';
+        document.body.removeAttribute('data-theme');
+        localStorage.setItem("galaxy_theme","modern");
+        if(typeof updateSettingsDropdownState==='function') updateSettingsDropdownState(); 
+        if(refresh && typeof editor !== 'undefined') editor.refresh();
+    }
+
+    function selectLayout(layout) { 
+        changeLayout(layout); 
+    } 
+
+    function changeLayout(mode) {
+        currentLayout=mode; document.body.setAttribute('data-layout',mode);
+        const btn=document.getElementById('output-toggle-btn'); const isOpen=btn&&btn.classList.contains('active');
+        if(isOpen&&currentOutputMode==='default'&&outputWrapper.style.flex&&!outputWrapper.style.flex.includes('0 0 0')) outputWrapper.dataset.lastFlex=outputWrapper.style.flex;
+
+        if(mode==='bottom') {
+            centerArea.classList.remove('flex-row'); centerArea.classList.add('flex-col');
+            terminalResizer.className='resizer-split resizer-row'; terminalResizer.title="Drag to resize height";
+        } else {
+            centerArea.classList.remove('flex-col'); centerArea.classList.add('flex-row');
+            terminalResizer.className='resizer-split resizer-col'; terminalResizer.title="Drag to resize width";
+        }
+        
+        if(isOpen) {
+            if(currentOutputMode==='default') {
+                editorContainer.style.flex='1 1 0%'; 
+                let savedFlex=outputWrapper.dataset.lastFlex||'0 0 30%';
+                if(savedFlex.includes('0 0 0')) savedFlex='0 0 30%';
+                outputWrapper.style.flex=savedFlex; outputWrapper.style.minWidth=""; outputWrapper.style.minHeight=""; terminalResizer.style.display='flex';
+            }
+        } else {
+            editorContainer.style.flex='1 1 0%'; outputWrapper.style.flex='0 0 0%'; outputWrapper.style.minWidth="0"; outputWrapper.style.minHeight="0"; terminalResizer.style.display='none';
+        }
+        if(typeof updateSettingsDropdownState==='function') updateSettingsDropdownState();
+        localStorage.setItem("galaxy_layout",mode); 
+        if (typeof editor !== 'undefined') editor.refresh();
+    }
+
+    function updateDropdownUI(id, value) {
+        const container=document.getElementById(id); if(!container) return;
+        const items=container.querySelectorAll('.dropdown-item');
+        let matchedText=null;
+        items.forEach(item=>{
+            if(item.dataset&&item.dataset.value) { 
+                if(item.dataset.value===value) { item.classList.add('selected'); matchedText=item.textContent.trim(); } 
+                else { item.classList.remove('selected'); }
+            }
+        });
+        if(matchedText&&id==='lang-dropdown') {
+            const triggerSpan=document.getElementById('lang-display');
+            if(triggerSpan) triggerSpan.innerText=matchedText;
+        }
+    }
+</script>
