@@ -1,15 +1,19 @@
 """Windows launcher used by start_compiler.bat / stop_compiler.bat."""
 import ctypes
 import importlib
+import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import webbrowser
+import zipfile
 from ctypes import wintypes
 
 PROJECT=os.path.dirname(os.path.abspath(__file__))
@@ -201,9 +205,80 @@ def wait_ready(console,timeout=90):
     return False
 
 
+REPO='archie-30/galaxy-compiler'
+BRANCH='main'
+VERSION_URL=f'https://raw.githubusercontent.com/{REPO}/{BRANCH}/VERSION'
+ZIP_URL=f'https://github.com/{REPO}/archive/refs/heads/{BRANCH}.zip'
+VERSION_FILE=os.path.join(PROJECT,'VERSION')
+# Top-level names an update must never touch (user data, local-only files).
+UPDATE_SKIP={'compilor_data.json','.git','.stop_request','Galaxy Compiler.lnk'}
+
+
+def fetch(url,timeout):
+    req=urllib.request.Request(url,headers={'User-Agent':'galaxy-compiler-updater'})
+    return urllib.request.urlopen(req,timeout=timeout).read()
+
+
+def parse_version(text):
+    return tuple(int(x) for x in re.findall(r'\d+',text)) or (0,)
+
+
+def apply_zip(data):
+    """Extract the GitHub zip into a temp folder first, then copy over the project,
+    so a broken download can never leave the folder half-updated."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z, tempfile.TemporaryDirectory() as tmp:
+        names=[n for n in z.namelist() if n.split('/',1)[0]]
+        top=names[0].split('/',1)[0]
+        z.extractall(tmp)
+        src=os.path.join(tmp,top)
+        count=0
+        for folder,dirs,files in os.walk(src):
+            rel_dir=os.path.relpath(folder,src)
+            for f in files:
+                rel=os.path.normpath(os.path.join(rel_dir,f))
+                first=rel.split(os.sep)[0]
+                if first in UPDATE_SKIP or first.startswith('_backup_pc'):
+                    continue
+                dest=os.path.join(PROJECT,rel)
+                os.makedirs(os.path.dirname(dest),exist_ok=True)
+                shutil.copy2(os.path.join(folder,f),dest)
+                count+=1
+        return count
+
+
+def check_update():
+    """Returns True if files were updated. Never raises: offline or failures just skip."""
+    if os.path.isdir(os.path.join(PROJECT,'.git')):
+        say('這是開發用資料夾(有 .git),略過自動更新')
+        return False
+    try:
+        remote=fetch(VERSION_URL,6).decode('utf-8','replace').strip()
+    except Exception:
+        say('無法連線到 GitHub,略過檢查更新')
+        return False
+    try:
+        local=open(VERSION_FILE,encoding='utf-8').read().strip()
+    except OSError:
+        local='0'
+    if parse_version(remote)<=parse_version(local):
+        say(f'已是最新版 (版本 {local})')
+        return False
+    say(f'發現新版本 {remote} (目前 {local}),下載更新中...')
+    try:
+        n=apply_zip(fetch(ZIP_URL,120))
+    except Exception as e:
+        say(f'更新失敗,繼續使用目前的版本 ({e})')
+        return False
+    say(f'已更新到版本 {remote} (更新了 {n} 個檔案)')
+    return True
+
+
 def start():
     if not stop(quiet=True):
         return False
+    if '--updated' not in sys.argv and check_update():
+        # Run the freshly downloaded launcher so new requirements get checked too.
+        return subprocess.run([sys.executable,os.path.join(PROJECT,'launcher.py'),'start','--updated']).returncode==0
     refresh_path()
     if not ensure_requirements():
         return False

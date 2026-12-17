@@ -3,8 +3,7 @@ chcp 65001 >nul
 cd /d "%~dp0"
 call :find_python
 if not defined PYEXE goto install_python
-"%PYEXE%" launcher.py start || pause
-exit /b
+"%PYEXE%" launcher.py start || pause & exit /b
 
 :install_python
 echo [compilor p] 這台電腦還沒有安裝 Python (編譯器必須要有 Python 才能執行)
@@ -18,8 +17,7 @@ if not defined PYEXE (
     pause
     exit /b 1
 )
-"%PYEXE%" launcher.py start || pause
-exit /b
+"%PYEXE%" launcher.py start || pause & exit /b
 
 :manual_python
 echo [compilor p] 請到 https://www.python.org/downloads/ 下載並安裝 Python,
